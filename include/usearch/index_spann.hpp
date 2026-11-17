@@ -1,0 +1,274 @@
+#pragma once
+
+#include <usearch/index.hpp>
+#include <vector>
+#include <atomic>
+#include <algorithm>
+#include <utility>
+
+namespace unum {
+namespace usearch {
+
+template <typename distance_at = default_distance_t, typename key_at = default_key_t, typename compressed_slot_at = default_slot_t, typename dynamic_allocator_at = std::allocator<byte_t>, typename tape_allocator_at = dynamic_allocator_at>      
+
+class index_spann_gt {
+
+  public:
+    using distance_t = distance_at;
+    using vector_key_t = key_at;
+    using key_t = vector_key_t;
+    using compressed_slot_t = compressed_slot_at;
+    using dynamic_allocator_t = dynamic_allocator_at;
+    using tape_allocator_t = tape_allocator_at;
+
+    using member_cref_t = member_cref_gt<vector_key_t>;
+    using member_ref_t = member_ref_gt<vector_key_t>;
+
+        struct add_result_t {
+
+        error_t error{};
+        std::size_t new_size{};
+        std::size_t visited_members{};
+        std::size_t computed_distances{};
+        std::size_t computed_distances_in_refines{};
+        std::size_t computed_distances_in_reverse_refines{};
+        compressed_slot_t slot{};
+
+        explicit operator bool() const noexcept { return !error; }
+
+        add_result_t failed(error_t message) noexcept {
+            error = std::move(message);
+            return std::move(*this);
+        }
+    };
+
+    struct match_t {
+
+        member_cref_t member;
+        distance_t distance;
+
+        inline match_t() noexcept : member({nullptr, 0}), distance((std::numeric_limits<distance_t>::max)()) {}
+
+        inline match_t(member_cref_t member, distance_t distance) noexcept : member(member), distance(distance) {}
+
+        inline match_t(match_t&& other) noexcept : member({other.member.key.ptr(), other.member.slot}), distance(other.distance) {}
+
+        inline match_t(match_t const& other) noexcept : member({other.member.key.ptr(), other.member.slot}), distance(other.distance) {}
+
+        inline match_t& operator=(match_t const& other) noexcept {
+            member.key.reset(other.member.key.ptr());
+            member.slot = other.member.slot;
+            distance = other.distance;
+            return *this;
+        }
+
+        inline match_t& operator=(match_t&& other) noexcept {
+            member.key.reset(other.member.key.ptr());
+            member.slot = other.member.slot;
+            distance = other.distance;
+            return *this;
+        }
+    };
+
+    struct cluster_result_t {
+      
+        error_t error{};
+        std::size_t visited_members{};
+        std::size_t computed_distances{};
+        match_t cluster{};
+
+        explicit operator bool() const noexcept { return !error; }
+
+        cluster_result_t failed(error_t message) noexcept {
+            error = std::move(message);
+            return std::move(*this);
+        }
+    };
+
+    struct stats_t {
+
+        std::size_t nodes{};
+        std::size_t edges{};
+        std::size_t max_edges{};
+        std::size_t allocated_bytes{};
+    };
+
+    template <typename ref_at, typename index_at> class IteradorMiembro {
+
+        using ref_t = ref_at;
+        using index_t = index_at;
+
+        friend class index_spann_gt;
+        IteradorMiembro() noexcept {}
+        IteradorMiembro(index_t* indice, compressed_slot_t slot) noexcept : indice_(indice), slot_(slot) {}
+
+        index_t* indice_{};
+        compressed_slot_t slot_{};
+
+      public:
+        using iterator_category = std::random_access_iterator_tag;
+        using value_type = ref_t;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = ref_t;
+
+        reference operator*() const noexcept {
+            vector_key_t const* direccionClave = &indice_->claves_[slot_];
+            return ref_t{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot_};
+        }
+        vector_key_t key() const noexcept { return indice_->claves_[slot_]; }
+
+        friend inline compressed_slot_t get_slot(IteradorMiembro const& it) noexcept { return it.slot_; }
+        friend inline vector_key_t get_key(IteradorMiembro const& it) noexcept { return it.key(); }
+
+        IteradorMiembro operator++(int) noexcept { IteradorMiembro anterior(indice_, slot_); ++(*this); return anterior; }
+        IteradorMiembro operator--(int) noexcept { IteradorMiembro anterior(indice_, slot_); --(*this); return anterior; }
+
+        IteradorMiembro operator+(difference_type d) noexcept { return IteradorMiembro(indice_, static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) + d)); }
+        IteradorMiembro operator-(difference_type d) noexcept { return IteradorMiembro(indice_, static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) - d)); }
+        
+        IteradorMiembro& operator++() noexcept { slot_ = static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) + 1); return *this; }
+        IteradorMiembro& operator--() noexcept { slot_ = static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) - 1); return *this; }
+        
+        IteradorMiembro& operator+=(difference_type d) noexcept { slot_ = static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) + d); return *this; }
+        IteradorMiembro& operator-=(difference_type d) noexcept { slot_ = static_cast<compressed_slot_t>(static_cast<std::size_t>(slot_) - d); return *this; }
+        
+        bool operator==(IteradorMiembro const& otro) const noexcept { return indice_ == otro.indice_ && slot_ == otro.slot_; }
+        bool operator!=(IteradorMiembro const& otro) const noexcept { return indice_ != otro.indice_ || slot_ != otro.slot_; }
+    };
+
+    using member_iterator_t = IteradorMiembro<member_ref_t, index_spann_gt>;
+    using member_citerator_t = IteradorMiembro<member_cref_t, index_spann_gt const>;
+
+    member_citerator_t cbegin() const noexcept { return member_citerator_t(this, 0); }
+    member_citerator_t cend() const noexcept {
+        return member_citerator_t(this, static_cast<compressed_slot_t>(cantidad_.load()));
+    }
+    member_iterator_t begin() noexcept { return member_iterator_t(this, 0); }
+    member_iterator_t end() noexcept { return member_iterator_t(this, static_cast<compressed_slot_t>(cantidad_.load())); }
+    
+    class neighbors_view_t {};
+
+    class search_result_t {
+        std::vector<vector_key_t> claves_;
+        std::vector<compressed_slot_t> slots_;
+        std::vector<distance_t> distancias_;
+
+      public:
+        std::size_t count{};
+        std::size_t visited_members{};
+        std::size_t computed_distances{};
+        error_t error{};
+
+        inline search_result_t() noexcept {}
+        inline search_result_t(search_result_t&&) = default;
+        inline search_result_t& operator=(search_result_t&&) = default;
+
+        explicit operator bool() const noexcept { return !error; }
+        search_result_t failed(error_t message) noexcept {
+            error = std::move(message);
+            return std::move(*this);
+        }
+
+        void agregar(vector_key_t clave, compressed_slot_t slot, distance_t distancia) {
+            claves_.push_back(clave);
+            slots_.push_back(slot);
+            distancias_.push_back(distancia);
+            count = claves_.size();
+        }
+
+        inline operator std::size_t() const noexcept { return count; }
+        inline std::size_t size() const noexcept { return count; }
+        inline bool empty() const noexcept { return !count; }
+        inline match_t operator[](std::size_t i) const noexcept { return at(i); }
+        inline match_t front() const noexcept { return at(0); }
+        inline match_t back() const noexcept { return at(count - 1); }
+
+        inline bool contains(vector_key_t clave) const noexcept {
+            for (std::size_t i = 0; i != count; ++i)
+                if (claves_[i] == clave)
+                    return true;
+            return false;
+        }
+
+        inline match_t at(std::size_t i) const noexcept {
+            vector_key_t const* direccionClave = &claves_[i];
+            byte_t* direccion = reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave));
+            return {member_cref_t{direccion, slots_[i]}, distancias_[i]};
+        }
+    };
+    
+    explicit index_spann_gt(index_config_t configuracion = {}) noexcept : configuracion_(configuracion) {}
+
+    std::size_t size() const noexcept { return cantidad_.load(); }
+    std::size_t capacity() const noexcept { return capacidad_; }
+    index_limits_t const& limits() const noexcept { return limites_; }
+
+    bool reserve(index_limits_t limites) {
+        limites_ = limites;
+        capacidad_ = limites.members;
+        claves_.resize(capacidad_);
+        return true;
+    }
+
+    member_iterator_t iterator_at(compressed_slot_t slot) noexcept { return member_iterator_t(this, slot); }
+
+    template <typename value_at, typename metric_at, typename callback_at = dummy_callback_t, typename prefetch_at = dummy_prefetch_t> add_result_t add(vector_key_t clave, value_at&& valor, metric_at&& metrica, index_update_config_t configuracion = {}, callback_at&& alTerminar = callback_at{}, prefetch_at&& prefetch = prefetch_at{}) {
+        
+        add_result_t resultado;
+        std::size_t slot = cantidad_.fetch_add(1);
+        
+        if (slot >= capacidad_) {
+            cantidad_.fetch_sub(1);
+            return resultado.failed("Reserve capacity ahead of insertions!");
+        }
+
+        claves_[slot] = clave;
+        resultado.slot = static_cast<compressed_slot_t>(slot);
+        resultado.new_size = cantidad_.load();
+        alTerminar(member_ref_t{reinterpret_cast<byte_t*>(&claves_[slot]), slot});
+        return resultado;
+    }
+
+    template <typename value_at, typename metric_at, typename callback_at = dummy_callback_t, typename prefetch_at = dummy_prefetch_t>
+    add_result_t update(member_iterator_t iterador, vector_key_t clave, value_at&& valor, metric_at&& metrica, index_update_config_t configuracion = {}, callback_at&& alTerminar = callback_at{}, prefetch_at&& prefetch = prefetch_at{}) {
+        return add_result_t{}.failed("update todavia no esta implementado en SPANN");
+    }
+
+    template <typename value_at, typename metric_at, typename predicate_at = dummy_predicate_t, typename prefetch_at = dummy_prefetch_t>
+    search_result_t search(value_at&& consulta, std::size_t cuantos, metric_at&& metrica, index_search_config_t configuracion = {}, predicate_at&& predicado = predicate_at{}, prefetch_at&& prefetch = prefetch_at{}) const noexcept {
+        
+        search_result_t resultado;
+        std::size_t total = cantidad_.load();
+
+        std::vector<std::pair<distance_t, std::size_t>> candidatos;
+        candidatos.reserve(total);
+
+        for (std::size_t slot = 0; slot != total; ++slot) {
+            vector_key_t const* direccionClave = &claves_[slot];
+            member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+            if (!predicado(miembro))
+                continue;
+            candidatos.push_back({metrica(consulta, miembro), slot});
+        }
+
+        std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());
+        std::partial_sort(candidatos.begin(), candidatos.begin() + cuantosDevolver, candidatos.end());
+
+        for (std::size_t i = 0; i != cuantosDevolver; ++i) {
+            std::size_t slot = candidatos[i].second;
+            resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
+        }
+        return resultado;
+    }
+
+  private:
+    index_config_t configuracion_;
+    index_limits_t limites_ = index_limits_t(0, 0);
+    std::size_t capacidad_{0};
+    std::atomic<std::size_t> cantidad_{0};
+    std::vector<vector_key_t> claves_;
+};
+
+} // namespace usearch
+} // namespace unum

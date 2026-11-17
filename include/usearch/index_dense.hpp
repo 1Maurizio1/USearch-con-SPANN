@@ -8,6 +8,7 @@
 #include "index.hpp"
 #include <stdlib.h> // `aligned_alloc`
 
+#include <usearch/index_spann.hpp>
 #include <usearch/index.hpp>
 #include <usearch/index_plugins.hpp>
 
@@ -425,7 +426,7 @@ class index_dense_gt {
 
   private:
     /// @brief Punned index.
-    using index_t = index_gt<                        //
+        using index_t = index_spann_gt<                  // 
         distance_t, vector_key_t, compressed_slot_t, //
         dynamic_allocator_t, tape_allocator_t>;
     using index_allocator_t = aligned_allocator_gt<index_t, 64>;

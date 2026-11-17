@@ -5,6 +5,7 @@
 #include <atomic>
 #include <algorithm>
 #include <utility>
+#include <cstdio>
 
 namespace unum {
 namespace usearch {
@@ -260,6 +261,11 @@ class index_spann_gt {
             resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
         }
         return resultado;
+    }
+  
+    template <typename metric_at>
+    void construir(metric_at&& metrica, std::size_t dimensiones) {
+        std::printf("Construyendo SPANN: %zu vectores de %zu dimensiones\n", cantidad_.load(), dimensiones);
     }
 
   private:

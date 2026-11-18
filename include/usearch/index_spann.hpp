@@ -267,22 +267,24 @@ class index_spann_gt {
     void construir(metric_at&& metrica, std::size_t dimensiones) {
         dimensiones_ = dimensiones;
         std::printf("Construyendo SPANN: %zu vectores de %zu dimensiones\n", cantidad_.load(), dimensiones);
-
+        
         std::vector<std::size_t> todos(cantidad_.load());
         for (std::size_t i = 0; i != todos.size(); ++i)
             todos[i] = i;
 
-        std::size_t k = 10;
-        std::vector<float> centros;
-        std::vector<std::size_t> etiquetas;
-        kMeans(metrica, todos, k, 5, centros, etiquetas);
+        std::vector<std::vector<std::size_t>> grupos;
+        agruparJerarquico(metrica, todos, 10, 100, 5, grupos);
 
-        std::vector<std::size_t> tamanos(k, 0);
-        for (std::size_t i = 0; i != etiquetas.size(); ++i)
-            ++tamanos[etiquetas[i]];
+        std::size_t menor = grupos[0].size();
+        std::size_t mayor = grupos[0].size();
+        for (std::size_t g = 0; g != grupos.size(); ++g) {
+            menor = (std::min)(menor, grupos[g].size());
+            mayor = (std::max)(mayor, grupos[g].size());
+        }
+        std::printf("Grupos finales: %zu, tamano minimo %zu, maximo %zu, promedio %.1f\n", grupos.size(), menor, mayor,
+                    (double)todos.size() / grupos.size());
 
-        for (std::size_t g = 0; g != k; ++g)
-            std::printf("Grupo %zu: %zu vectores\n", g, tamanos[g]);
+        grupos_ = std::move(grupos);
     }
 
     private:
@@ -354,6 +356,35 @@ class index_spann_gt {
         }
     }
 
+    template <typename metric_at>
+    void agruparJerarquico(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k,
+                           std::size_t limite, std::size_t iteraciones,
+                           std::vector<std::vector<std::size_t>>& grupos) const {
+        if (slots.size() <= limite) {
+            grupos.push_back(slots);
+            return;
+        }
+
+        std::vector<float> centros;
+        std::vector<std::size_t> etiquetas;
+        kMeans(metrica, slots, k, iteraciones, centros, etiquetas);
+
+        std::vector<std::vector<std::size_t>> partes(k);
+        for (std::size_t i = 0; i != slots.size(); ++i)
+            partes[etiquetas[i]].push_back(slots[i]);
+
+        for (std::size_t p = 0; p != k; ++p) {
+            if (partes[p].empty())
+                continue;
+            
+            if (partes[p].size() == slots.size()) {
+                grupos.push_back(partes[p]);
+                continue;
+            }
+            agruparJerarquico(metrica, partes[p], k, limite, iteraciones, grupos);
+        }
+    }
+
     index_config_t configuracion_;
     index_limits_t limites_ = index_limits_t(0, 0);
     std::size_t capacidad_{0};
@@ -361,6 +392,7 @@ class index_spann_gt {
     std::vector<vector_key_t> claves_;
     std::size_t dimensiones_{0};
     std::vector<float> centroides_;
+    std::vector<std::vector<std::size_t>> grupos_;
 };
 
 } // namespace usearch

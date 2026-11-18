@@ -268,16 +268,21 @@ class index_spann_gt {
         dimensiones_ = dimensiones;
         std::printf("Construyendo SPANN: %zu vectores de %zu dimensiones\n", cantidad_.load(), dimensiones);
 
-        float const* a = vectorEn(metrica, 0);
-        float const* b = vectorEn(metrica, 1);
-        float manual = 0;
+        std::vector<std::size_t> todos(cantidad_.load());
+        for (std::size_t i = 0; i != todos.size(); ++i)
+            todos[i] = i;
 
-        for (std::size_t d = 0; d != dimensiones_; ++d) {
-            float diferencia = a[d] - b[d];
-            manual += diferencia * diferencia;
-        }
-        std::printf("Distancia calculada a mano: %.1f\n", manual);
-        std::printf("Distancia segun la metrica: %.1f\n", (double)metrica(reinterpret_cast<byte_t const*>(a), reinterpret_cast<byte_t const*>(b)));
+        std::size_t k = 10;
+        std::vector<float> centros;
+        std::vector<std::size_t> etiquetas;
+        kMeans(metrica, todos, k, 5, centros, etiquetas);
+
+        std::vector<std::size_t> tamanos(k, 0);
+        for (std::size_t i = 0; i != etiquetas.size(); ++i)
+            ++tamanos[etiquetas[i]];
+
+        for (std::size_t g = 0; g != k; ++g)
+            std::printf("Grupo %zu: %zu vectores\n", g, tamanos[g]);
     }
 
     private:
@@ -286,6 +291,67 @@ class index_spann_gt {
         vector_key_t const* direccionClave = &claves_[slot];
         member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
         return reinterpret_cast<float const*>(metrica.v(miembro));
+    }
+    
+        static float distanciaCuadrada(float const* a, float const* b, std::size_t dimensiones) noexcept {
+        float suma = 0;
+        for (std::size_t d = 0; d != dimensiones; ++d) {
+            float diferencia = a[d] - b[d];
+            suma += diferencia * diferencia;
+        }
+        return suma;
+    }
+
+    template <typename metric_at>
+    void kMeans(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t iteraciones, std::vector<float>& centros, std::vector<std::size_t>& etiquetas) const {
+        std::size_t total = slots.size();
+        if (k > total) k = total;
+
+        centros.assign(k * dimensiones_, 0.0f);
+        etiquetas.assign(total, 0);
+
+        for (std::size_t g = 0; g != k; ++g) {
+            float const* vector = vectorEn(metrica, slots[g * total / k]);
+            for (std::size_t d = 0; d != dimensiones_; ++d)
+                centros[g * dimensiones_ + d] = vector[d];
+        }
+
+        std::vector<float> sumas(k * dimensiones_);
+        std::vector<std::size_t> cuentas(k);
+        for (std::size_t vuelta = 0; vuelta != iteraciones; ++vuelta) {
+            for (std::size_t i = 0; i != total; ++i) {
+                float const* vector = vectorEn(metrica, slots[i]);
+                std::size_t mejor = 0;
+                float mejorDistancia = distanciaCuadrada(vector, centros.data(), dimensiones_);
+
+                for (std::size_t g = 1; g != k; ++g) {
+                    float distancia = distanciaCuadrada(vector, centros.data() + g * dimensiones_, dimensiones_);
+                    if (distancia < mejorDistancia) {
+                        mejorDistancia = distancia;
+                        mejor = g;
+                    }
+                }
+                etiquetas[i] = mejor;
+            }
+
+            std::fill(sumas.begin(), sumas.end(), 0.0f);
+            std::fill(cuentas.begin(), cuentas.end(), 0);
+
+            for (std::size_t i = 0; i != total; ++i) {
+                float const* vector = vectorEn(metrica, slots[i]);
+                std::size_t g = etiquetas[i];
+                ++cuentas[g];
+                for (std::size_t d = 0; d != dimensiones_; ++d)
+                    sumas[g * dimensiones_ + d] += vector[d];
+            }
+
+            for (std::size_t g = 0; g != k; ++g) {
+                if (cuentas[g] == 0)
+                    continue; 
+                for (std::size_t d = 0; d != dimensiones_; ++d)
+                    centros[g * dimensiones_ + d] = sumas[g * dimensiones_ + d] / cuentas[g];
+            }
+        }
     }
 
     index_config_t configuracion_;

@@ -1101,11 +1101,11 @@ class index_dense_gt {
             usearch_raise_runtime_error("failed to reserve memory");
     }
 
-    // SPANN: construye el indice cuando ya estan cargados todos los vectores.
+    // SPANN - construye el indice cuando ya estan cargados todos los vectores.
     void construirSpann() { 
         typed_->construir(metric_proxy_t{*this}, dimensions()); 
     }
-    
+
     /**
      *  @brief Erases all the vectors from the index.
      *

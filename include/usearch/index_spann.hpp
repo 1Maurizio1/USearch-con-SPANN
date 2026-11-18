@@ -265,15 +265,36 @@ class index_spann_gt {
   
     template <typename metric_at>
     void construir(metric_at&& metrica, std::size_t dimensiones) {
+        dimensiones_ = dimensiones;
         std::printf("Construyendo SPANN: %zu vectores de %zu dimensiones\n", cantidad_.load(), dimensiones);
+
+        float const* a = vectorEn(metrica, 0);
+        float const* b = vectorEn(metrica, 1);
+        float manual = 0;
+
+        for (std::size_t d = 0; d != dimensiones_; ++d) {
+            float diferencia = a[d] - b[d];
+            manual += diferencia * diferencia;
+        }
+        std::printf("Distancia calculada a mano: %.1f\n", manual);
+        std::printf("Distancia segun la metrica: %.1f\n", (double)metrica(reinterpret_cast<byte_t const*>(a), reinterpret_cast<byte_t const*>(b)));
     }
 
-  private:
+    private:
+    template <typename metric_at>
+    float const* vectorEn(metric_at&& metrica, std::size_t slot) const noexcept {
+        vector_key_t const* direccionClave = &claves_[slot];
+        member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+        return reinterpret_cast<float const*>(metrica.v(miembro));
+    }
+
     index_config_t configuracion_;
     index_limits_t limites_ = index_limits_t(0, 0);
     std::size_t capacidad_{0};
     std::atomic<std::size_t> cantidad_{0};
     std::vector<vector_key_t> claves_;
+    std::size_t dimensiones_{0};
+    std::vector<float> centroides_;
 };
 
 } // namespace usearch

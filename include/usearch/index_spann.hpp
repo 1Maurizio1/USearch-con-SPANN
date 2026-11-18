@@ -273,7 +273,7 @@ class index_spann_gt {
             todos[i] = i;
 
         std::vector<std::vector<std::size_t>> grupos;
-        agruparJerarquico(metrica, todos, 10, 100, 5, grupos);
+        agruparJerarquico(metrica, todos, 10, 100, 5, grupos, 2.0);
 
         std::size_t menor = grupos[0].size();
         std::size_t mayor = grupos[0].size();
@@ -304,14 +304,20 @@ class index_spann_gt {
         return suma;
     }
 
+    // Agrupa los vectores indicados en k grupos con el algoritmo de Lloyd.
+    // Con factorBalance > 0 se aplica el termino de balanceo: a partir de la segunda vuelta, cada vector paga un
+    // costo extra por unirse a un grupo que ya tiene muchos vectores.
+    // Deja los promedios en centros (k * dimensiones_ valores) y el grupo de cada vector en etiquetas.
     template <typename metric_at>
-    void kMeans(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t iteraciones, std::vector<float>& centros, std::vector<std::size_t>& etiquetas) const {
+    void kMeans(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t iteraciones,
+                std::vector<float>& centros, std::vector<std::size_t>& etiquetas, double factorBalance = 0.0) const {
         std::size_t total = slots.size();
-        if (k > total) k = total;
-
+        if (k > total)
+            k = total;
         centros.assign(k * dimensiones_, 0.0f);
         etiquetas.assign(total, 0);
 
+        // Centros iniciales: k vectores repartidos de forma pareja entre los indicados.
         for (std::size_t g = 0; g != k; ++g) {
             float const* vector = vectorEn(metrica, slots[g * total / k]);
             for (std::size_t d = 0; d != dimensiones_; ++d)
@@ -320,25 +326,35 @@ class index_spann_gt {
 
         std::vector<float> sumas(k * dimensiones_);
         std::vector<std::size_t> cuentas(k);
+        double distanciaPromedio = 0;
         for (std::size_t vuelta = 0; vuelta != iteraciones; ++vuelta) {
+            // Asignar cada vector al centro mas cercano, sumando la penalizacion por el tamano actual del grupo.
+            double penalizacion = 0;
+            if (vuelta > 0 && factorBalance > 0)
+                penalizacion = factorBalance * distanciaPromedio / ((double)total / k);
+            std::fill(cuentas.begin(), cuentas.end(), 0);
+            double sumaDistancias = 0;
             for (std::size_t i = 0; i != total; ++i) {
                 float const* vector = vectorEn(metrica, slots[i]);
                 std::size_t mejor = 0;
-                float mejorDistancia = distanciaCuadrada(vector, centros.data(), dimensiones_);
-
+                double mejorCosto = distanciaCuadrada(vector, centros.data(), dimensiones_) + penalizacion * cuentas[0];
                 for (std::size_t g = 1; g != k; ++g) {
-                    float distancia = distanciaCuadrada(vector, centros.data() + g * dimensiones_, dimensiones_);
-                    if (distancia < mejorDistancia) {
-                        mejorDistancia = distancia;
+                    double costo = distanciaCuadrada(vector, centros.data() + g * dimensiones_, dimensiones_) +
+                                   penalizacion * cuentas[g];
+                    if (costo < mejorCosto) {
+                        mejorCosto = costo;
                         mejor = g;
                     }
                 }
                 etiquetas[i] = mejor;
+                ++cuentas[mejor];
+                sumaDistancias += distanciaCuadrada(vector, centros.data() + mejor * dimensiones_, dimensiones_);
             }
+            distanciaPromedio = sumaDistancias / total;
 
+            // Recalcular cada centro como el promedio de sus vectores.
             std::fill(sumas.begin(), sumas.end(), 0.0f);
             std::fill(cuentas.begin(), cuentas.end(), 0);
-
             for (std::size_t i = 0; i != total; ++i) {
                 float const* vector = vectorEn(metrica, slots[i]);
                 std::size_t g = etiquetas[i];
@@ -346,42 +362,50 @@ class index_spann_gt {
                 for (std::size_t d = 0; d != dimensiones_; ++d)
                     sumas[g * dimensiones_ + d] += vector[d];
             }
-
             for (std::size_t g = 0; g != k; ++g) {
                 if (cuentas[g] == 0)
-                    continue; 
+                    continue; // grupo vacio: se conserva el centro anterior
                 for (std::size_t d = 0; d != dimensiones_; ++d)
                     centros[g * dimensiones_ + d] = sumas[g * dimensiones_ + d] / cuentas[g];
             }
         }
     }
 
+    // Divide los vectores indicados en grupos pequenos: aplica k-means y repite dentro de cada grupo
+    // hasta que cada uno tiene como maximo "limite" vectores.
     template <typename metric_at>
     void agruparJerarquico(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k,
                            std::size_t limite, std::size_t iteraciones,
-                           std::vector<std::vector<std::size_t>>& grupos) const {
+                           std::vector<std::vector<std::size_t>>& grupos, double factorBalance = 0.0) const {
         if (slots.size() <= limite) {
             grupos.push_back(slots);
             return;
         }
 
+        // Numero de grupos de este nivel: los necesarios para que cada uno quede cerca del limite, hasta k como maximo.
+        std::size_t gruposNivel = (slots.size() + limite - 1) / limite;
+        if (gruposNivel > k)
+            gruposNivel = k;
+        if (gruposNivel < 2)
+            gruposNivel = 2;
+
         std::vector<float> centros;
         std::vector<std::size_t> etiquetas;
-        kMeans(metrica, slots, k, iteraciones, centros, etiquetas);
+        kMeans(metrica, slots, gruposNivel, iteraciones, centros, etiquetas, factorBalance);
 
-        std::vector<std::vector<std::size_t>> partes(k);
+        std::vector<std::vector<std::size_t>> partes(gruposNivel);
         for (std::size_t i = 0; i != slots.size(); ++i)
             partes[etiquetas[i]].push_back(slots[i]);
 
-        for (std::size_t p = 0; p != k; ++p) {
+        for (std::size_t p = 0; p != gruposNivel; ++p) {
             if (partes[p].empty())
                 continue;
-            
+            // Si todo cayo en un solo grupo no se puede seguir dividiendo (por ejemplo, vectores repetidos).
             if (partes[p].size() == slots.size()) {
                 grupos.push_back(partes[p]);
                 continue;
             }
-            agruparJerarquico(metrica, partes[p], k, limite, iteraciones, grupos);
+            agruparJerarquico(metrica, partes[p], k, limite, iteraciones, grupos, factorBalance);
         }
     }
 

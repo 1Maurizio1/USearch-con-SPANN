@@ -238,29 +238,11 @@ class index_spann_gt {
 
     template <typename value_at, typename metric_at, typename predicate_at = dummy_predicate_t, typename prefetch_at = dummy_prefetch_t>
     search_result_t search(value_at&& consulta, std::size_t cuantos, metric_at&& metrica, index_search_config_t configuracion = {}, predicate_at&& predicado = predicate_at{}, prefetch_at&& prefetch = prefetch_at{}) const noexcept {
-        
-        search_result_t resultado;
-        std::size_t total = cantidad_.load();
 
-        std::vector<std::pair<distance_t, std::size_t>> candidatos;
-        candidatos.reserve(total);
-
-        for (std::size_t slot = 0; slot != total; ++slot) {
-            vector_key_t const* direccionClave = &claves_[slot];
-            member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
-            if (!predicado(miembro))
-                continue;
-            candidatos.push_back({metrica(consulta, miembro), slot});
-        }
-
-        std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());
-        std::partial_sort(candidatos.begin(), candidatos.begin() + cuantosDevolver, candidatos.end());
-
-        for (std::size_t i = 0; i != cuantosDevolver; ++i) {
-            std::size_t slot = candidatos[i].second;
-            resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
-        }
-        return resultado;
+        if (grupos_.empty() || configuracion.exact)
+            return busquedaExacta(consulta, cuantos, metrica, predicado);
+            
+        return busquedaPorListas(consulta, cuantos, metrica, predicado, configuracion.expansion);
     }
   
     template <typename metric_at>
@@ -452,6 +434,69 @@ class index_spann_gt {
         }
     }
 
+    template <typename value_at, typename metric_at, typename predicate_at>
+    search_result_t busquedaExacta(value_at&& consulta, std::size_t cuantos, metric_at&& metrica, predicate_at&& predicado) const {
+        search_result_t resultado;
+        std::size_t total = cantidad_.load();
+
+        std::vector<std::pair<distance_t, std::size_t>> candidatos;
+        candidatos.reserve(total);
+
+        for (std::size_t slot = 0; slot != total; ++slot) {
+            vector_key_t const* direccionClave = &claves_[slot];
+            member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+
+            if (!predicado(miembro))
+                continue;
+            candidatos.push_back({metrica(consulta, miembro), slot});
+        }
+
+        std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());
+        std::partial_sort(candidatos.begin(), candidatos.begin() + cuantosDevolver, candidatos.end());
+
+        for (std::size_t i = 0; i != cuantosDevolver; ++i) {
+            std::size_t slot = candidatos[i].second;
+            resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
+        }
+
+        return resultado;
+    }
+
+    template <typename value_at, typename metric_at, typename predicate_at>
+    search_result_t busquedaPorListas(value_at&& consulta, std::size_t cuantos, metric_at&& metrica, predicate_at&& predicado, std::size_t listasABuscar) const {
+        search_result_t resultado;
+        float const* vectorConsulta = reinterpret_cast<float const*>(consulta);
+
+        std::vector<std::pair<float, std::size_t>> centroidesCercanos(grupos_.size());
+        for (std::size_t g = 0; g != grupos_.size(); ++g)
+            centroidesCercanos[g] = {distanciaCuadrada(vectorConsulta, centroides_.data() + g * dimensiones_, dimensiones_), g};
+
+        std::size_t listas = (std::min)((std::max)(listasABuscar, std::size_t(1)), grupos_.size());
+        std::partial_sort(centroidesCercanos.begin(), centroidesCercanos.begin() + listas, centroidesCercanos.end());
+
+        std::vector<std::pair<distance_t, std::size_t>> candidatos;
+        for (std::size_t l = 0; l != listas; ++l) {
+            std::vector<std::size_t> const& lista = grupos_[centroidesCercanos[l].second];
+            for (std::size_t i = 0; i != lista.size(); ++i) {
+                std::size_t slot = lista[i];
+                vector_key_t const* direccionClave = &claves_[slot];
+                member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+                if (!predicado(miembro))
+                    continue;
+                candidatos.push_back({metrica(consulta, miembro), slot});
+            }
+        }
+
+        std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());
+        std::partial_sort(candidatos.begin(), candidatos.begin() + cuantosDevolver, candidatos.end());
+
+        for (std::size_t i = 0; i != cuantosDevolver; ++i) {
+            std::size_t slot = candidatos[i].second;
+            resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
+        }
+        return resultado;
+    }
+    
     index_config_t configuracion_;
     index_limits_t limites_ = index_limits_t(0, 0);
     std::size_t capacidad_{0};

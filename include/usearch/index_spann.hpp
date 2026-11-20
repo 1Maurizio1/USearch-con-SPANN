@@ -285,6 +285,18 @@ class index_spann_gt {
                     (double)todos.size() / grupos.size());
 
         grupos_ = std::move(grupos);
+        elegirCentroides(metrica);
+        std::printf("Centroides elegidos: %zu\n", centroides_.size() / dimensiones_);
+
+        std::size_t malos = 0;
+        for (std::size_t g = 0; g != grupos_.size(); ++g) {
+            bool esta = false;
+            for (std::size_t i = 0; i != grupos_[g].size() && !esta; ++i)
+                esta = distanciaCuadrada(vectorEn(metrica, grupos_[g][i]), centroides_.data() + g * dimensiones_, dimensiones_) == 0.0f;
+            if (!esta)
+                ++malos;
+        }
+        std::printf("Centroides que no son un vector de su grupo: %zu\n", malos);
     }
 
     private:
@@ -406,6 +418,37 @@ class index_spann_gt {
                 continue;
             }
             agruparJerarquico(metrica, partes[p], k, limite, iteraciones, grupos, factorBalance);
+        }
+    }
+
+    // Para cada grupo, calcula el promedio de sus vectores y elige como centroide el vector real del grupo
+    // que queda mas cerca de ese promedio. Guarda una copia de cada centroide en centroides_.
+    template <typename metric_at>
+    void elegirCentroides(metric_at&& metrica) {
+        centroides_.assign(grupos_.size() * dimensiones_, 0.0f);
+        std::vector<float> promedio(dimensiones_);
+        for (std::size_t g = 0; g != grupos_.size(); ++g) {
+            std::fill(promedio.begin(), promedio.end(), 0.0f);
+            for (std::size_t i = 0; i != grupos_[g].size(); ++i) {
+                float const* vector = vectorEn(metrica, grupos_[g][i]);
+                for (std::size_t d = 0; d != dimensiones_; ++d)
+                    promedio[d] += vector[d];
+            }
+            for (std::size_t d = 0; d != dimensiones_; ++d)
+                promedio[d] /= grupos_[g].size();
+
+            std::size_t mejor = grupos_[g][0];
+            float mejorDistancia = distanciaCuadrada(vectorEn(metrica, mejor), promedio.data(), dimensiones_);
+            for (std::size_t i = 1; i != grupos_[g].size(); ++i) {
+                float distancia = distanciaCuadrada(vectorEn(metrica, grupos_[g][i]), promedio.data(), dimensiones_);
+                if (distancia < mejorDistancia) {
+                    mejorDistancia = distancia;
+                    mejor = grupos_[g][i];
+                }
+            }
+            float const* elegido = vectorEn(metrica, mejor);
+            for (std::size_t d = 0; d != dimensiones_; ++d)
+                centroides_[g * dimensiones_ + d] = elegido[d];
         }
     }
 

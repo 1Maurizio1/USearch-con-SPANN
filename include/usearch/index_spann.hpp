@@ -9,6 +9,7 @@
 #include <queue>
 #include <functional>
 #include <chrono>
+#include <cstring>
 
 namespace unum {
 namespace usearch {
@@ -275,7 +276,8 @@ class index_spann_gt {
         construirBkt();
         revisarBkt();
         construirGrafo();
-
+        construirListas(metrica);
+        
         std::size_t malos = 0;
         for (std::size_t g = 0; g != grupos_.size(); ++g) {
             bool esta = false;
@@ -482,15 +484,17 @@ class index_spann_gt {
         buscarEnGrafo(vectorConsulta, listas, (std::max)(std::size_t(512), listas * 4), centroidesCercanos);
 
         std::vector<std::pair<distance_t, std::size_t>> candidatos;
+        byte_t const* bytesConsulta = reinterpret_cast<byte_t const*>(vectorConsulta);
         for (std::size_t l = 0; l != centroidesCercanos.size(); ++l) {
-            std::vector<std::size_t> const& lista = grupos_[centroidesCercanos[l].second];
-            for (std::size_t i = 0; i != lista.size(); ++i) {
-                std::size_t slot = lista[i];
+            std::size_t grupo = centroidesCercanos[l].second;
+            for (std::size_t i = listasInicio_[grupo]; i != listasInicio_[grupo + 1]; ++i) {
+                std::size_t slot = listasSlots_[i];
                 vector_key_t const* direccionClave = &claves_[slot];
                 member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
                 if (!predicado(miembro))
                     continue;
-                candidatos.push_back({metrica(consulta, miembro), slot});
+                byte_t const* vectorLista = reinterpret_cast<byte_t const*>(listasDatos_.data() + i * dimensiones_);
+                candidatos.push_back({metrica(bytesConsulta, vectorLista), slot});
             }
         }
 
@@ -816,6 +820,43 @@ class index_spann_gt {
     }
 
     std::vector<std::vector<std::size_t>> grafo_;
+    
+    template <typename metric_at>
+    void construirListas(metric_at&& metrica) {
+        std::size_t total = 0;
+        for (std::size_t g = 0; g != grupos_.size(); ++g)
+            total += grupos_[g].size();
+
+        listasInicio_.assign(grupos_.size() + 1, 0);
+        listasSlots_.clear();
+        listasSlots_.reserve(total);
+        listasDatos_.clear();
+        listasDatos_.reserve(total * dimensiones_);
+
+        for (std::size_t g = 0; g != grupos_.size(); ++g) {
+            listasInicio_[g] = listasSlots_.size();
+            for (std::size_t i = 0; i != grupos_[g].size(); ++i) {
+                std::size_t slot = grupos_[g][i];
+                float const* vector = vectorEn(metrica, slot);
+                listasSlots_.push_back(slot);
+                listasDatos_.insert(listasDatos_.end(), vector, vector + dimensiones_);
+            }
+        }
+        listasInicio_[grupos_.size()] = listasSlots_.size();
+
+        std::size_t distintos = 0;
+        for (std::size_t i = 0; i != listasSlots_.size(); ++i)
+            if (std::memcmp(vectorEn(metrica, listasSlots_[i]), listasDatos_.data() + i * dimensiones_,
+                            dimensiones_ * sizeof(float)) != 0)
+                ++distintos;
+
+        std::printf("Listas contiguas: %zu vectores (esperado %zu), %.1f MB, copias distintas del original: %zu\n",
+                    listasSlots_.size(), total, listasDatos_.size() * sizeof(float) / 1048576.0, distintos);
+    }
+
+    std::vector<std::size_t> listasInicio_;
+    std::vector<std::size_t> listasSlots_;
+    std::vector<float> listasDatos_;
     std::vector<NodoBkt> nodosBkt_;
     std::size_t raizInicio_{0};
     std::size_t raizFin_{0};

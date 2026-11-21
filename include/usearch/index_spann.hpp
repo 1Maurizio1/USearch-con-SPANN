@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <utility>
 #include <cstdio>
+#include <queue>
+#include <functional>
+#include <chrono>
 
 namespace unum {
 namespace usearch {
@@ -269,6 +272,9 @@ class index_spann_gt {
         grupos_ = std::move(grupos);
         elegirCentroides(metrica);
         std::printf("Centroides elegidos: %zu\n", centroides_.size() / dimensiones_);
+        construirBkt();
+        revisarBkt();
+        construirGrafo();
 
         std::size_t malos = 0;
         for (std::size_t g = 0; g != grupos_.size(); ++g) {
@@ -409,6 +415,7 @@ class index_spann_gt {
     void elegirCentroides(metric_at&& metrica) {
         centroides_.assign(grupos_.size() * dimensiones_, 0.0f);
         std::vector<float> promedio(dimensiones_);
+
         for (std::size_t g = 0; g != grupos_.size(); ++g) {
             std::fill(promedio.begin(), promedio.end(), 0.0f);
             for (std::size_t i = 0; i != grupos_[g].size(); ++i) {
@@ -416,11 +423,13 @@ class index_spann_gt {
                 for (std::size_t d = 0; d != dimensiones_; ++d)
                     promedio[d] += vector[d];
             }
+
             for (std::size_t d = 0; d != dimensiones_; ++d)
                 promedio[d] /= grupos_[g].size();
 
             std::size_t mejor = grupos_[g][0];
             float mejorDistancia = distanciaCuadrada(vectorEn(metrica, mejor), promedio.data(), dimensiones_);
+
             for (std::size_t i = 1; i != grupos_[g].size(); ++i) {
                 float distancia = distanciaCuadrada(vectorEn(metrica, grupos_[g][i]), promedio.data(), dimensiones_);
                 if (distancia < mejorDistancia) {
@@ -428,6 +437,7 @@ class index_spann_gt {
                     mejor = grupos_[g][i];
                 }
             }
+
             float const* elegido = vectorEn(metrica, mejor);
             for (std::size_t d = 0; d != dimensiones_; ++d)
                 centroides_[g * dimensiones_ + d] = elegido[d];
@@ -467,15 +477,12 @@ class index_spann_gt {
         search_result_t resultado;
         float const* vectorConsulta = reinterpret_cast<float const*>(consulta);
 
-        std::vector<std::pair<float, std::size_t>> centroidesCercanos(grupos_.size());
-        for (std::size_t g = 0; g != grupos_.size(); ++g)
-            centroidesCercanos[g] = {distanciaCuadrada(vectorConsulta, centroides_.data() + g * dimensiones_, dimensiones_), g};
-
         std::size_t listas = (std::min)((std::max)(listasABuscar, std::size_t(1)), grupos_.size());
-        std::partial_sort(centroidesCercanos.begin(), centroidesCercanos.begin() + listas, centroidesCercanos.end());
+        std::vector<std::pair<float, std::size_t>> centroidesCercanos;
+        buscarEnGrafo(vectorConsulta, listas, (std::max)(std::size_t(512), listas * 4), centroidesCercanos);
 
         std::vector<std::pair<distance_t, std::size_t>> candidatos;
-        for (std::size_t l = 0; l != listas; ++l) {
+        for (std::size_t l = 0; l != centroidesCercanos.size(); ++l) {
             std::vector<std::size_t> const& lista = grupos_[centroidesCercanos[l].second];
             for (std::size_t i = 0; i != lista.size(); ++i) {
                 std::size_t slot = lista[i];
@@ -496,6 +503,322 @@ class index_spann_gt {
         }
         return resultado;
     }
+    
+    struct VistaCentroides {
+        float const* datos;
+        std::size_t dimensiones;
+
+        byte_t const* v(member_cref_t m) const noexcept {
+            return reinterpret_cast<byte_t const*>(datos + m.slot * dimensiones);
+        }
+    };
+
+    struct NodoBkt {
+        std::size_t centroide;
+        std::size_t inicioHijos;
+        std::size_t finHijos;
+    };
+
+    static constexpr std::size_t ramasBkt = 32;
+    static constexpr std::size_t hojaBkt = 8;
+
+    void construirBkt() {
+        VistaCentroides vista{centroides_.data(), dimensiones_};
+        std::vector<std::size_t> puntos(grupos_.size());
+        for (std::size_t i = 0; i != puntos.size(); ++i)
+            puntos[i] = i;
+        nodosBkt_.clear();
+        nodosBkt_.reserve(puntos.size());
+        dividirBkt(vista, puntos, raizInicio_, raizFin_);
+    }
+
+    template <typename vista_at>
+    void dividirBkt(vista_at& vista, std::vector<std::size_t> const& puntos, std::size_t& inicio, std::size_t& fin) {
+        std::vector<std::size_t> etiquetas;
+        std::vector<float> centros;
+        std::vector<std::vector<std::size_t>> partes;
+        std::size_t k = 0;
+        bool dividir = puntos.size() > hojaBkt;
+        if (dividir) {
+            k = (std::min)(ramasBkt, puntos.size());
+            kMeans(vista, puntos, k, 5, centros, etiquetas, 2.0);
+            partes.resize(k);
+            for (std::size_t i = 0; i != puntos.size(); ++i)
+                partes[etiquetas[i]].push_back(puntos[i]);
+            for (std::size_t p = 0; p != k; ++p)
+                if (partes[p].size() == puntos.size())
+                    dividir = false;
+        }
+
+        if (!dividir) {
+            inicio = nodosBkt_.size();
+            for (std::size_t i = 0; i != puntos.size(); ++i)
+                nodosBkt_.push_back({puntos[i], 0, 0});
+            fin = nodosBkt_.size();
+            return;
+        }
+
+        std::size_t noVacias = 0;
+        for (std::size_t p = 0; p != k; ++p)
+            if (!partes[p].empty())
+                ++noVacias;
+        inicio = nodosBkt_.size();
+        nodosBkt_.resize(inicio + noVacias);
+        fin = nodosBkt_.size();
+
+        std::size_t siguiente = inicio;
+        for (std::size_t p = 0; p != k; ++p) {
+            if (partes[p].empty())
+                continue;
+            std::size_t mejor = 0;
+            float mejorDistancia = distanciaCuadrada(vectorEn(vista, partes[p][0]), centros.data() + p * dimensiones_, dimensiones_);
+            for (std::size_t i = 1; i != partes[p].size(); ++i) {
+                float distancia = distanciaCuadrada(vectorEn(vista, partes[p][i]), centros.data() + p * dimensiones_, dimensiones_);
+                if (distancia < mejorDistancia) {
+                    mejorDistancia = distancia;
+                    mejor = i;
+                }
+            }
+            std::size_t centro = partes[p][mejor];
+            partes[p].erase(partes[p].begin() + mejor);
+
+            std::size_t hijosInicio = 0;
+            std::size_t hijosFin = 0;
+            dividirBkt(vista, partes[p], hijosInicio, hijosFin);
+            nodosBkt_[siguiente] = {centro, hijosInicio, hijosFin};
+            ++siguiente;
+        }
+    }
+
+    void revisarBkt() const {
+        std::vector<char> vistos(grupos_.size(), 0);
+        std::vector<std::pair<std::size_t, std::size_t>> pila;
+        for (std::size_t n = raizInicio_; n != raizFin_; ++n)
+            pila.push_back({n, 1});
+        std::size_t alcanzados = 0;
+        std::size_t repetidos = 0;
+        std::size_t profundidad = 0;
+        while (!pila.empty()) {
+            std::pair<std::size_t, std::size_t> actual = pila.back();
+            pila.pop_back();
+            NodoBkt const& nodo = nodosBkt_[actual.first];
+            if (vistos[nodo.centroide])
+                ++repetidos;
+            else {
+                vistos[nodo.centroide] = 1;
+                ++alcanzados;
+            }
+            profundidad = (std::max)(profundidad, actual.second);
+            for (std::size_t h = nodo.inicioHijos; h != nodo.finHijos; ++h)
+                pila.push_back({h, actual.second + 1});
+        }
+        std::printf("Arbol BKT: %zu nodos, %zu en la raiz, profundidad %zu, repetidos %zu\n", alcanzados,
+                    raizFin_ - raizInicio_, profundidad, repetidos);
+    }
+
+    void buscarEnBkt(float const* consulta, std::size_t cuantos, std::size_t maxRevisar, std::vector<std::pair<float, std::size_t>>& salida) const {
+        std::priority_queue<std::pair<float, std::size_t>, std::vector<std::pair<float, std::size_t>>, std::greater<std::pair<float, std::size_t>>> cola;
+        salida.clear();
+        
+        for (std::size_t n = raizInicio_; n != raizFin_; ++n)
+            cola.push({distanciaCuadrada(consulta, centroides_.data() + nodosBkt_[n].centroide * dimensiones_, dimensiones_), n});
+
+        std::size_t revisados = 0;
+        while (!cola.empty() && revisados < maxRevisar) {
+            std::pair<float, std::size_t> actual = cola.top();
+            cola.pop();
+            NodoBkt const& nodo = nodosBkt_[actual.second];
+            salida.push_back({actual.first, nodo.centroide});
+            ++revisados;
+            for (std::size_t h = nodo.inicioHijos; h != nodo.finHijos; ++h)
+                cola.push({distanciaCuadrada(consulta, centroides_.data() + nodosBkt_[h].centroide * dimensiones_, dimensiones_), h});
+        }
+
+        std::size_t devolver = (std::min)(cuantos, salida.size());
+        std::partial_sort(salida.begin(), salida.begin() + devolver, salida.end());
+        salida.resize(devolver);
+    }
+
+    template <typename metric_at>
+    void probarBkt(metric_at&& metrica) const {
+        std::size_t consultas = 200;
+        std::size_t cuantos = 64;
+        std::size_t total = cantidad_.load();
+        std::size_t valores[] = {256, 1024, 4096};
+        for (std::size_t maxRevisar : valores) {
+            std::size_t aciertos = 0;
+            double segundosBkt = 0;
+            double segundosLineal = 0;
+            for (std::size_t q = 0; q != consultas; ++q) {
+                float const* consulta = vectorEn(metrica, q * (total / consultas));
+
+                auto inicioLineal = std::chrono::steady_clock::now();
+                std::vector<std::pair<float, std::size_t>> exactos(grupos_.size());
+                for (std::size_t g = 0; g != grupos_.size(); ++g)
+                    exactos[g] = {distanciaCuadrada(consulta, centroides_.data() + g * dimensiones_, dimensiones_), g};
+                std::partial_sort(exactos.begin(), exactos.begin() + cuantos, exactos.end());
+                segundosLineal += std::chrono::duration<double>(std::chrono::steady_clock::now() - inicioLineal).count();
+
+                auto inicioBkt = std::chrono::steady_clock::now();
+                std::vector<std::pair<float, std::size_t>> hallados;
+                buscarEnBkt(consulta, cuantos, maxRevisar, hallados);
+                segundosBkt += std::chrono::duration<double>(std::chrono::steady_clock::now() - inicioBkt).count();
+
+                for (std::size_t i = 0; i != cuantos; ++i)
+                    for (std::size_t j = 0; j != hallados.size(); ++j)
+                        if (exactos[i].second == hallados[j].second) {
+                            ++aciertos;
+                            break;
+                        }
+            }
+            std::printf("BKT revisando %zu nodos: acierta %.3f de los %zu centroides mas cercanos, %.0f us por consulta (lineal %.0f us)\n",
+                        maxRevisar, (double)aciertos / (consultas * cuantos), cuantos, segundosBkt / consultas * 1e6,
+                        segundosLineal / consultas * 1e6);
+        }
+    }
+    
+    static constexpr std::size_t gradoGrafo = 32;
+    static constexpr std::size_t candidatosGrafo = 128;
+
+    void construirGrafo() {
+        std::size_t cantidad = grupos_.size();
+        grafo_.assign(cantidad, {});
+        std::vector<std::pair<float, std::size_t>> candidatos;
+        for (std::size_t g = 0; g != cantidad; ++g) {
+            float const* punto = centroides_.data() + g * dimensiones_;
+            buscarEnBkt(punto, candidatosGrafo + 1, 1024, candidatos);
+            std::vector<std::size_t>& vecinos = grafo_[g];
+            for (std::size_t c = 0; c != candidatos.size() && vecinos.size() < gradoGrafo; ++c) {
+                std::size_t candidato = candidatos[c].second;
+                if (candidato == g)
+                    continue;
+                bool conserva = true;
+                for (std::size_t s : vecinos) {
+                    float entreEllos = distanciaCuadrada(centroides_.data() + candidato * dimensiones_,
+                                                         centroides_.data() + s * dimensiones_, dimensiones_);
+                    if (entreEllos < candidatos[c].first) {
+                        conserva = false;
+                        break;
+                    }
+                }
+                if (conserva)
+                    vecinos.push_back(candidato);
+            }
+        }
+
+        std::vector<std::vector<std::size_t>> inversos(cantidad);
+        for (std::size_t g = 0; g != cantidad; ++g)
+            for (std::size_t c : grafo_[g])
+                inversos[c].push_back(g);
+        for (std::size_t g = 0; g != cantidad; ++g)
+            for (std::size_t r : inversos[g]) {
+                if (grafo_[g].size() >= gradoGrafo)
+                    break;
+                if (std::find(grafo_[g].begin(), grafo_[g].end(), r) == grafo_[g].end())
+                    grafo_[g].push_back(r);
+            }
+
+        std::size_t menor = grafo_[0].size();
+        std::size_t mayor = grafo_[0].size();
+        std::size_t suma = 0;
+        for (std::size_t g = 0; g != cantidad; ++g) {
+            menor = (std::min)(menor, grafo_[g].size());
+            mayor = (std::max)(mayor, grafo_[g].size());
+            suma += grafo_[g].size();
+        }
+        std::printf("Grafo RNG: grado minimo %zu, maximo %zu, promedio %.1f\n", menor, mayor, (double)suma / cantidad);
+    }
+
+    void buscarEnGrafo(float const* consulta, std::size_t cuantos, std::size_t maxRevisar,
+                       std::vector<std::pair<float, std::size_t>>& salida) const {
+        std::vector<std::pair<float, std::size_t>> semillas;
+        buscarEnBkt(consulta, 16, 64, semillas);
+
+        std::vector<char> visitados(grupos_.size(), 0);
+        std::priority_queue<std::pair<float, std::size_t>, std::vector<std::pair<float, std::size_t>>,
+                            std::greater<std::pair<float, std::size_t>>>
+            frontera;
+        std::priority_queue<std::pair<float, std::size_t>> mejores;
+
+        for (std::size_t i = 0; i != semillas.size(); ++i) {
+            visitados[semillas[i].second] = 1;
+            frontera.push(semillas[i]);
+            mejores.push(semillas[i]);
+            if (mejores.size() > cuantos)
+                mejores.pop();
+        }
+
+        std::size_t revisados = semillas.size();
+        while (!frontera.empty() && revisados < maxRevisar) {
+            std::pair<float, std::size_t> actual = frontera.top();
+            frontera.pop();
+            if (mejores.size() >= cuantos && actual.first > mejores.top().first)
+                break;
+            for (std::size_t vecino : grafo_[actual.second]) {
+                if (visitados[vecino])
+                    continue;
+                visitados[vecino] = 1;
+                float distancia = distanciaCuadrada(consulta, centroides_.data() + vecino * dimensiones_, dimensiones_);
+                ++revisados;
+                if (mejores.size() < cuantos || distancia < mejores.top().first) {
+                    frontera.push({distancia, vecino});
+                    mejores.push({distancia, vecino});
+                    if (mejores.size() > cuantos)
+                        mejores.pop();
+                }
+            }
+        }
+
+        salida.resize(mejores.size());
+        for (std::size_t i = salida.size(); i != 0; --i) {
+            salida[i - 1] = mejores.top();
+            mejores.pop();
+        }
+    }
+
+    template <typename metric_at>
+    void probarGrafo(metric_at&& metrica) const {
+        std::size_t consultas = 200;
+        std::size_t cuantos = 64;
+        std::size_t total = cantidad_.load();
+        std::size_t valores[] = {256, 512, 1024, 2048};
+
+        for (std::size_t maxRevisar : valores) {
+            std::size_t aciertos = 0;
+            double segundosGrafo = 0;
+            double segundosLineal = 0;
+
+            for (std::size_t q = 0; q != consultas; ++q) {
+                float const* consulta = vectorEn(metrica, q * (total / consultas));
+                auto inicioLineal = std::chrono::steady_clock::now();
+                std::vector<std::pair<float, std::size_t>> exactos(grupos_.size());
+
+                for (std::size_t g = 0; g != grupos_.size(); ++g)
+                    exactos[g] = {distanciaCuadrada(consulta, centroides_.data() + g * dimensiones_, dimensiones_), g};
+
+                std::partial_sort(exactos.begin(), exactos.begin() + cuantos, exactos.end());
+                segundosLineal += std::chrono::duration<double>(std::chrono::steady_clock::now() - inicioLineal).count();
+
+                auto inicioGrafo = std::chrono::steady_clock::now();
+                std::vector<std::pair<float, std::size_t>> hallados;
+                buscarEnGrafo(consulta, cuantos, maxRevisar, hallados);
+                segundosGrafo += std::chrono::duration<double>(std::chrono::steady_clock::now() - inicioGrafo).count();
+
+                for (std::size_t i = 0; i != cuantos; ++i)
+                    for (std::size_t j = 0; j != hallados.size(); ++j)
+                        if (exactos[i].second == hallados[j].second) {
+                            ++aciertos;
+                            break;
+                        }
+            }
+            std::printf("Grafo revisando %zu centroides: acierta %.3f de los %zu mas cercanos, %.0f us por consulta (lineal %.0f us)\n", maxRevisar, (double)aciertos / (consultas * cuantos), cuantos, segundosGrafo / consultas * 1e6, segundosLineal / consultas * 1e6);
+        }
+    }
+
+    std::vector<std::vector<std::size_t>> grafo_;
+    std::vector<NodoBkt> nodosBkt_;
+    std::size_t raizInicio_{0};
+    std::size_t raizFin_{0};
     
     index_config_t configuracion_;
     index_limits_t limites_ = index_limits_t(0, 0);

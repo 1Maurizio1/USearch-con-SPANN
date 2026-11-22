@@ -498,12 +498,17 @@ class index_spann_gt {
             }
         }
 
-        std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());
-        std::partial_sort(candidatos.begin(), candidatos.begin() + cuantosDevolver, candidatos.end());
+        std::size_t revisar = (std::min)(cuantos * maxReplicas, candidatos.size());
+        std::partial_sort(candidatos.begin(), candidatos.begin() + revisar, candidatos.end());
 
-        for (std::size_t i = 0; i != cuantosDevolver; ++i) {
+        std::size_t agregados = 0;
+        for (std::size_t i = 0; i != revisar && agregados != cuantos; ++i) {
             std::size_t slot = candidatos[i].second;
+            
+            if (i > 0 && slot == candidatos[i - 1].second)
+                continue;
             resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
+            ++agregados;
         }
         return resultado;
     }
@@ -683,6 +688,7 @@ class index_spann_gt {
     
     static constexpr std::size_t gradoGrafo = 32;
     static constexpr std::size_t candidatosGrafo = 128;
+    static constexpr std::size_t maxReplicas = 8;
 
     void construirGrafo() {
         std::size_t cantidad = grupos_.size();

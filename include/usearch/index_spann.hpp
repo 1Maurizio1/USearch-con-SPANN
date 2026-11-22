@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <immintrin.h>
 
 namespace unum {
 namespace usearch {
@@ -250,6 +251,8 @@ class index_spann_gt {
         return busquedaPorListas(consulta, cuantos, metrica, predicado, configuracion.expansion);
     }
   
+    void cambiarEpsilonPoda(double epsilon) noexcept { epsilonPoda_ = epsilon; }
+
     template <typename metric_at>
     void construir(metric_at&& metrica, std::size_t dimensiones) {
         dimensiones_ = dimensiones;
@@ -299,13 +302,8 @@ class index_spann_gt {
         return reinterpret_cast<float const*>(metrica.v(miembro));
     }
     
-        static float distanciaCuadrada(float const* a, float const* b, std::size_t dimensiones) noexcept {
-        float suma = 0;
-        for (std::size_t d = 0; d != dimensiones; ++d) {
-            float diferencia = a[d] - b[d];
-            suma += diferencia * diferencia;
-        }
-        return suma;
+    static float distanciaCuadrada(float const* a, float const* b, std::size_t dimensiones) noexcept {
+        return distanciaAvx(a, b, dimensiones);
     }
 
     // Agrupa los vectores indicados en k grupos con el algoritmo de Lloyd.
@@ -485,28 +483,42 @@ class index_spann_gt {
         std::vector<std::pair<float, std::size_t>> centroidesCercanos;
         buscarEnGrafo(vectorConsulta, listas, (std::max)(std::size_t(512), listas * 4), centroidesCercanos);
 
-        std::vector<std::pair<distance_t, std::size_t>> candidatos;
+        std::size_t capacidad = cuantos * maxReplicas;
+        std::priority_queue<std::pair<distance_t, std::size_t>> mejores;
         byte_t const* bytesConsulta = reinterpret_cast<byte_t const*>(vectorConsulta);
+        double limitePoda = centroidesCercanos.empty() ? 0.0 : (1.0 + epsilonPoda_) * centroidesCercanos[0].first;
+
         for (std::size_t l = 0; l != centroidesCercanos.size(); ++l) {
+            if (centroidesCercanos[l].first > limitePoda)
+                break;
+
             std::size_t grupo = centroidesCercanos[l].second;
             for (std::size_t i = listasInicio_[grupo]; i != listasInicio_[grupo + 1]; ++i) {
+                distance_t distancia = distanciaAvx(vectorConsulta, listasDatos_.data() + i * dimensiones_, dimensiones_);
+                if (mejores.size() >= capacidad && distancia >= mejores.top().first)
+                    continue;
+
                 std::size_t slot = listasSlots_[i];
                 vector_key_t const* direccionClave = &claves_[slot];
                 member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
                 if (!predicado(miembro))
                     continue;
-                byte_t const* vectorLista = reinterpret_cast<byte_t const*>(listasDatos_.data() + i * dimensiones_);
-                candidatos.push_back({metrica(bytesConsulta, vectorLista), slot});
+
+                mejores.push({distancia, slot});
+                if (mejores.size() > capacidad)
+                    mejores.pop();
             }
         }
 
-        std::size_t revisar = (std::min)(cuantos * maxReplicas, candidatos.size());
-        std::partial_sort(candidatos.begin(), candidatos.begin() + revisar, candidatos.end());
+        std::vector<std::pair<distance_t, std::size_t>> candidatos(mejores.size());
+        for (std::size_t i = candidatos.size(); i != 0; --i) {
+            candidatos[i - 1] = mejores.top();
+            mejores.pop();
+        }
 
         std::size_t agregados = 0;
-        for (std::size_t i = 0; i != revisar && agregados != cuantos; ++i) {
+        for (std::size_t i = 0; i != candidatos.size() && agregados != cuantos; ++i) {
             std::size_t slot = candidatos[i].second;
-
             if (i > 0 && slot == candidatos[i - 1].second)
                 continue;
             resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
@@ -958,6 +970,95 @@ class index_spann_gt {
         }
     }
     
+    static float distanciaCuatro(float const* a, float const* b, std::size_t dimensiones) noexcept {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        std::size_t d = 0;
+        for (; d + 4 <= dimensiones; d += 4) {
+            float d0 = a[d] - b[d];
+            float d1 = a[d + 1] - b[d + 1];
+            float d2 = a[d + 2] - b[d + 2];
+            float d3 = a[d + 3] - b[d + 3];
+            s0 += d0 * d0;
+            s1 += d1 * d1;
+            s2 += d2 * d2;
+            s3 += d3 * d3;
+        }
+        for (; d != dimensiones; ++d) {
+            float x = a[d] - b[d];
+            s0 += x * x;
+        }
+        return (s0 + s1) + (s2 + s3);
+    }
+
+    static float distanciaAvx(float const* a, float const* b, std::size_t dimensiones) noexcept {
+        __m256 acumulado0 = _mm256_setzero_ps();
+        __m256 acumulado1 = _mm256_setzero_ps();
+        __m256 acumulado2 = _mm256_setzero_ps();
+        __m256 acumulado3 = _mm256_setzero_ps();
+        std::size_t d = 0;
+
+        for (; d + 32 <= dimensiones; d += 32) {
+            __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(a + d), _mm256_loadu_ps(b + d));
+            __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(a + d + 8), _mm256_loadu_ps(b + d + 8));
+            __m256 d2 = _mm256_sub_ps(_mm256_loadu_ps(a + d + 16), _mm256_loadu_ps(b + d + 16));
+            __m256 d3 = _mm256_sub_ps(_mm256_loadu_ps(a + d + 24), _mm256_loadu_ps(b + d + 24));
+            acumulado0 = _mm256_add_ps(acumulado0, _mm256_mul_ps(d0, d0));
+            acumulado1 = _mm256_add_ps(acumulado1, _mm256_mul_ps(d1, d1));
+            acumulado2 = _mm256_add_ps(acumulado2, _mm256_mul_ps(d2, d2));
+            acumulado3 = _mm256_add_ps(acumulado3, _mm256_mul_ps(d3, d3));
+        }
+
+        for (; d + 8 <= dimensiones; d += 8) {
+            __m256 diferencia = _mm256_sub_ps(_mm256_loadu_ps(a + d), _mm256_loadu_ps(b + d));
+            acumulado0 = _mm256_add_ps(acumulado0, _mm256_mul_ps(diferencia, diferencia));
+        }
+
+        acumulado0 = _mm256_add_ps(_mm256_add_ps(acumulado0, acumulado1), _mm256_add_ps(acumulado2, acumulado3));
+        float parcial[8];
+        _mm256_storeu_ps(parcial, acumulado0);
+
+        float suma = ((parcial[0] + parcial[1]) + (parcial[2] + parcial[3])) + ((parcial[4] + parcial[5]) + (parcial[6] + parcial[7]));
+        
+        for (; d != dimensiones; ++d) {
+            float x = a[d] - b[d];
+            suma += x * x;
+        }
+
+        return suma;
+    }
+
+    template <typename metric_at>
+    void medirDistancias(metric_at&& metrica) const {
+        std::size_t repeticiones = 500000;
+        std::size_t total = listasSlots_.size();
+        float const* consulta = vectorEn(metrica, 0);
+        byte_t const* bytesConsulta = reinterpret_cast<byte_t const*>(consulta);
+        double control = 0;
+
+        auto inicio = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i != repeticiones; ++i)
+            control += metrica(bytesConsulta, reinterpret_cast<byte_t const*>(listasDatos_.data() + (i % total) * dimensiones_));
+        double nsMetrica = std::chrono::duration<double>(std::chrono::steady_clock::now() - inicio).count() / repeticiones * 1e9;
+
+        inicio = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i != repeticiones; ++i)
+            control += distanciaCuadrada(consulta, listasDatos_.data() + (i % total) * dimensiones_, dimensiones_);
+        double nsSimple = std::chrono::duration<double>(std::chrono::steady_clock::now() - inicio).count() / repeticiones * 1e9;
+
+        inicio = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i != repeticiones; ++i)
+            control += distanciaCuatro(consulta, listasDatos_.data() + (i % total) * dimensiones_, dimensiones_);
+        double nsCuatro = std::chrono::duration<double>(std::chrono::steady_clock::now() - inicio).count() / repeticiones * 1e9;
+
+        inicio = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i != repeticiones; ++i)
+            control += distanciaAvx(consulta, listasDatos_.data() + (i % total) * dimensiones_, dimensiones_);
+        double nsAvx = std::chrono::duration<double>(std::chrono::steady_clock::now() - inicio).count() / repeticiones * 1e9;
+
+        std::printf("Costo por distancia: USearch %.0f ns, bucle simple %.0f ns, 4 acumuladores %.0f ns, AVX2 %.0f ns (control %.3g)\n",
+                    nsMetrica, nsSimple, nsCuatro, nsAvx, control);
+    }
+    
     std::vector<NodoBkt> nodosBkt_;
     std::size_t raizInicio_{0};
     std::size_t raizFin_{0};
@@ -970,6 +1071,7 @@ class index_spann_gt {
     std::size_t dimensiones_{0};
     std::vector<float> centroides_;
     std::vector<std::vector<std::size_t>> grupos_;
+    double epsilonPoda_{1e30};
 };
 
 } // namespace usearch

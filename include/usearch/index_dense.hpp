@@ -1106,6 +1106,10 @@ class index_dense_gt {
         typed_->construir(metric_proxy_t{*this}, dimensions()); 
     }
 
+    void cambiarEpsilonPoda(double epsilon) { 
+        typed_->cambiarEpsilonPoda(epsilon); 
+    }
+
     /**
      *  @brief Erases all the vectors from the index.
      *

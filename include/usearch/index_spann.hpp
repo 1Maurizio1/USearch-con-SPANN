@@ -10,6 +10,7 @@
 #include <functional>
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace unum {
 namespace usearch {
@@ -276,6 +277,7 @@ class index_spann_gt {
         construirBkt();
         revisarBkt();
         construirGrafo();
+        construirReplicas(metrica);
         construirListas(metrica);
         
         std::size_t malos = 0;
@@ -504,7 +506,7 @@ class index_spann_gt {
         std::size_t agregados = 0;
         for (std::size_t i = 0; i != revisar && agregados != cuantos; ++i) {
             std::size_t slot = candidatos[i].second;
-            
+
             if (i > 0 && slot == candidatos[i - 1].second)
                 continue;
             resultado.agregar(claves_[slot], static_cast<compressed_slot_t>(slot), candidatos[i].first);
@@ -831,7 +833,7 @@ class index_spann_gt {
     void construirListas(metric_at&& metrica) {
         std::size_t total = 0;
         for (std::size_t g = 0; g != grupos_.size(); ++g)
-            total += grupos_[g].size();
+            total += grupos_[g].size() + replicas_[g].size(); 
 
         listasInicio_.assign(grupos_.size() + 1, 0);
         listasSlots_.clear();
@@ -843,6 +845,13 @@ class index_spann_gt {
             listasInicio_[g] = listasSlots_.size();
             for (std::size_t i = 0; i != grupos_[g].size(); ++i) {
                 std::size_t slot = grupos_[g][i];
+                float const* vector = vectorEn(metrica, slot);
+                listasSlots_.push_back(slot);
+                listasDatos_.insert(listasDatos_.end(), vector, vector + dimensiones_);
+            }
+
+            for (std::size_t i = 0; i != replicas_[g].size(); ++i) {
+                std::size_t slot = replicas_[g][i];
                 float const* vector = vectorEn(metrica, slot);
                 listasSlots_.push_back(slot);
                 listasDatos_.insert(listasDatos_.end(), vector, vector + dimensiones_);
@@ -860,9 +869,95 @@ class index_spann_gt {
                     listasSlots_.size(), total, listasDatos_.size() * sizeof(float) / 1048576.0, distintos);
     }
 
+    static constexpr float epsilonReplica = 0.1f;
+
+    template <typename metric_at>
+    void construirReplicas(metric_at&& metrica) {
+        std::size_t total = cantidad_.load();
+        std::vector<std::size_t> principal(total, 0);
+        for (std::size_t g = 0; g != grupos_.size(); ++g)
+            for (std::size_t i = 0; i != grupos_[g].size(); ++i)
+                principal[grupos_[g][i]] = g;
+
+        std::size_t hilos = (std::max)(std::size_t(1), std::size_t(std::thread::hardware_concurrency()));
+        std::vector<std::vector<std::pair<std::size_t, std::size_t>>> porHilo(hilos);
+        std::vector<std::thread> trabajadores;
+        for (std::size_t h = 0; h != hilos; ++h)
+            trabajadores.emplace_back([&, h]() {
+                for (std::size_t slot = h; slot < total; slot += hilos)
+                    replicasDe(metrica, slot, principal[slot], epsilonReplica, porHilo[h]);
+            });
+        for (std::size_t h = 0; h != hilos; ++h)
+            trabajadores[h].join();
+
+        replicas_.assign(grupos_.size(), {});
+        std::size_t copias = 0;
+        for (std::size_t h = 0; h != hilos; ++h)
+            for (std::size_t i = 0; i != porHilo[h].size(); ++i) {
+                replicas_[porHilo[h][i].first].push_back(porHilo[h][i].second);
+                ++copias;
+            }
+        std::printf("Replicas creadas: %zu, promedio %.2f copias por vector\n", copias, 1.0 + (double)copias / total);
+    }
+
+    std::vector<std::vector<std::size_t>> replicas_;
+    
     std::vector<std::size_t> listasInicio_;
     std::vector<std::size_t> listasSlots_;
     std::vector<float> listasDatos_;
+    
+    static constexpr std::size_t candidatosReplica = 32;
+
+    template <typename metric_at>
+    void replicasDe(metric_at&& metrica, std::size_t slot, std::size_t principal, float epsilon, std::vector<std::pair<std::size_t, std::size_t>>& salida) const {
+        std::vector<std::pair<float, std::size_t>> cercanos;
+        buscarEnGrafo(vectorEn(metrica, slot), candidatosReplica, 256, cercanos);
+        if (cercanos.empty())
+            return;
+
+        float limite = (1.0f + epsilon) * cercanos[0].first;
+        std::size_t anterior = principal;
+        std::size_t elegidos = 1;
+        for (std::size_t c = 0; c != cercanos.size() && elegidos < maxReplicas; ++c) {
+            std::size_t centroide = cercanos[c].second;
+            if (centroide == principal)
+                continue;
+            if (cercanos[c].first > limite)
+                break;
+            float entreCentroides = distanciaCuadrada(centroides_.data() + centroide * dimensiones_,
+                                                      centroides_.data() + anterior * dimensiones_, dimensiones_);
+            if (cercanos[c].first > entreCentroides)
+                continue;
+            salida.push_back({centroide, slot});
+            anterior = centroide;
+            ++elegidos;
+        }
+    }
+
+    template <typename metric_at>
+    void probarReplicas(metric_at&& metrica) const {
+        std::size_t total = cantidad_.load();
+        std::size_t muestra = 5000;
+        std::vector<std::size_t> principal(total, 0);
+        for (std::size_t g = 0; g != grupos_.size(); ++g)
+            for (std::size_t i = 0; i != grupos_[g].size(); ++i)
+                principal[grupos_[g][i]] = g;
+
+        float valores[] = {0.1f, 0.5f, 1.0f, 3.0f, 10.0f};
+        for (float epsilon : valores) {
+            std::size_t copias = 0;
+            std::vector<std::pair<std::size_t, std::size_t>> salida;
+            for (std::size_t q = 0; q != muestra; ++q) {
+                std::size_t slot = q * (total / muestra);
+                salida.clear();
+                replicasDe(metrica, slot, principal[slot], epsilon, salida);
+                copias += 1 + salida.size();
+            }
+            std::printf("Replicacion con epsilon %.1f: %.2f copias por vector en promedio\n", epsilon,
+                        (double)copias / muestra);
+        }
+    }
+    
     std::vector<NodoBkt> nodosBkt_;
     std::size_t raizInicio_{0};
     std::size_t raizFin_{0};

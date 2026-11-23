@@ -1110,6 +1110,11 @@ class index_dense_gt {
         typed_->cambiarEpsilonPoda(epsilon); 
     }
 
+    void liberarVectoresSpann() {
+        std::fill(vectors_lookup_.begin(), vectors_lookup_.end(), nullptr);
+        vectors_tape_allocator_.reset();
+    }
+
     /**
      *  @brief Erases all the vectors from the index.
      *

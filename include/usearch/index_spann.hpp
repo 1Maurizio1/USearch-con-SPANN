@@ -12,6 +12,8 @@
 #include <cstring>
 #include <thread>
 #include <immintrin.h>
+#include <cstdint>
+#include <windows.h>
 
 namespace unum {
 namespace usearch {
@@ -282,6 +284,13 @@ class index_spann_gt {
         construirGrafo();
         construirReplicas(metrica);
         construirListas(metrica);
+        guardarListas("listas.spann");
+        std::printf("Listas guardadas en disco, entradas distintas al releer: %zu\n", verificarListas("listas.spann"));
+        
+        if (abrirListas("listas.spann")) {
+            std::vector<std::size_t>().swap(listasSlots_);
+            std::vector<float>().swap(listasDatos_);
+        }
         
         std::size_t malos = 0;
         for (std::size_t g = 0; g != grupos_.size(); ++g) {
@@ -494,11 +503,16 @@ class index_spann_gt {
 
             std::size_t grupo = centroidesCercanos[l].second;
             for (std::size_t i = listasInicio_[grupo]; i != listasInicio_[grupo + 1]; ++i) {
-                distance_t distancia = distanciaAvx(vectorConsulta, listasDatos_.data() + i * dimensiones_, dimensiones_);
+                unsigned char const* entrada = listasMapa_ + i * tamanoEntrada_;
+                float const* vectorLista = reinterpret_cast<float const*>(entrada + sizeof(std::uint32_t));
+                distance_t distancia = distanciaAvx(vectorConsulta, vectorLista, dimensiones_);
+                
                 if (mejores.size() >= capacidad && distancia >= mejores.top().first)
                     continue;
 
-                std::size_t slot = listasSlots_[i];
+                std::uint32_t slot32 = 0;
+                std::memcpy(&slot32, entrada, sizeof(slot32));
+                std::size_t slot = slot32;;
                 vector_key_t const* direccionClave = &claves_[slot];
                 member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
                 if (!predicado(miembro))
@@ -1059,6 +1073,67 @@ class index_spann_gt {
                     nsMetrica, nsSimple, nsCuatro, nsAvx, control);
     }
     
+    void guardarListas(char const* ruta) const {
+        std::FILE* archivo = std::fopen(ruta, "wb");
+        if (!archivo)
+            return;
+
+        for (std::size_t i = 0; i != listasSlots_.size(); ++i) {
+            std::uint32_t slot = static_cast<std::uint32_t>(listasSlots_[i]);
+            std::fwrite(&slot, sizeof(slot), 1, archivo);
+            std::fwrite(listasDatos_.data() + i * dimensiones_, sizeof(float), dimensiones_, archivo);
+        }
+        std::fclose(archivo);
+    }
+
+    std::size_t verificarListas(char const* ruta) const {
+        std::FILE* archivo = std::fopen(ruta, "rb");
+        if (!archivo)
+            return listasSlots_.size();
+
+        std::vector<float> lectura(dimensiones_);
+        std::size_t distintos = 0;
+
+        for (std::size_t i = 0; i != listasSlots_.size(); ++i) {
+            std::uint32_t slot = 0;
+            if (std::fread(&slot, sizeof(slot), 1, archivo) != 1 || std::fread(lectura.data(), sizeof(float), dimensiones_, archivo) != dimensiones_) {
+                ++distintos;
+                break;
+            }
+            if (slot != listasSlots_[i] || std::memcmp(lectura.data(), listasDatos_.data() + i * dimensiones_, dimensiones_ * sizeof(float)) != 0)
+                ++distintos;
+        }
+        std::fclose(archivo);
+        return distintos;
+    }
+    
+    bool abrirListas(char const* ruta) {
+        tamanoEntrada_ = sizeof(std::uint32_t) + dimensiones_ * sizeof(float);
+        HANDLE archivo = CreateFileA(ruta, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (archivo == INVALID_HANDLE_VALUE)
+            return false;
+        HANDLE mapa = CreateFileMappingA(archivo, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (mapa == nullptr) {
+            CloseHandle(archivo);
+            return false;
+        }
+        void* direccion = MapViewOfFile(mapa, FILE_MAP_READ, 0, 0, 0);
+        if (direccion == nullptr) {
+            CloseHandle(mapa);
+            CloseHandle(archivo);
+            return false;
+        }
+        archivoListas_ = archivo;
+        mapaListas_ = mapa;
+        listasMapa_ = static_cast<unsigned char const*>(direccion);
+        return true;
+    }
+
+    void* archivoListas_{nullptr};
+    void* mapaListas_{nullptr};
+    unsigned char const* listasMapa_{nullptr};
+    std::size_t tamanoEntrada_{0};
+
     std::vector<NodoBkt> nodosBkt_;
     std::size_t raizInicio_{0};
     std::size_t raizFin_{0};

@@ -557,9 +557,7 @@ class index_dense_gt {
     };
 
   public:
-    using cluster_result_t = typename index_t::cluster_result_t;
     using add_result_t = typename index_t::add_result_t;
-    using stats_t = typename index_t::stats_t;
     using match_t = typename index_t::match_t;
 
     /**
@@ -706,15 +704,10 @@ class index_dense_gt {
     }
 
     explicit operator bool() const { return typed_; }
-    std::size_t connectivity() const { return typed_->connectivity(); }
     std::size_t size() const { return typed_->size() - free_keys_.size(); }
     std::size_t capacity() const { return typed_->capacity(); }
-    std::size_t max_level() const { return typed_->max_level(); }
     index_dense_config_t const& config() const { return config_; }
     index_limits_t const& limits() const { return typed_->limits(); }
-    double inverse_log_connectivity() const { return typed_->inverse_log_connectivity(); }
-    std::size_t neighbors_base_bytes() const { return typed_->neighbors_base_bytes(); }
-    std::size_t neighbors_bytes() const { return typed_->neighbors_bytes(); }
     bool multi() const { return config_.multi; }
     std::size_t currently_available_threads() const {
         std::unique_lock<std::mutex> available_threads_lock(available_threads_mutex_);
@@ -768,51 +761,6 @@ class index_dense_gt {
     member_citerator_t cend() const { return typed_->cend(); }
     member_iterator_t begin() { return typed_->begin(); }
     member_iterator_t end() { return typed_->end(); }
-
-    stats_t stats() const { return typed_->stats(); }
-    stats_t stats(std::size_t level) const { return typed_->stats(level); }
-    stats_t stats(stats_t* stats_per_level, std::size_t max_level) const {
-        return typed_->stats(stats_per_level, max_level);
-    }
-
-    using neighbors_view_t = typename index_t::neighbors_view_t;
-
-    /**
-     *  @brief  Returns a read-only range over the neighbors of @p key at the given
-     *          graph @p level.
-     *
-     *          For multi-key indexes, returns the neighbors of the first matching
-     *          slot; iterate through `cbegin()`/`cend()` and call the underlying
-     *          `index_gt::neighbors(member_citerator_t, std::size_t)` overload to
-     *          inspect every copy of a duplicated key.
-     *
-     *  @return An empty view if the key is not present, or if @p level exceeds
-     *          the node's level.
-     *  @warning The view aliases the node's adjacency tape. Hold no concurrent
-     *           `add`/`update`/`remove` for the lifetime of the view.
-     */
-    neighbors_view_t neighbors(vector_key_t key, std::size_t level) const {
-        usearch_assert_m(config().enable_key_lookups, "Key lookups are disabled");
-        shared_lock_t lookup_lock(slot_lookup_mutex_);
-        auto matching_slots = slot_lookup_.equal_range(key_and_slot_t::any_slot(key));
-        if (matching_slots.first == matching_slots.second)
-            return {};
-        compressed_slot_t slot = (*matching_slots.first).slot;
-        return typed_->neighbors(slot, level);
-    }
-
-    /**
-     *  @brief  Returns the top graph level at which @p key is present, or zero
-     *          if the key is not in the index.
-     */
-    std::size_t level_of(vector_key_t key) const {
-        usearch_assert_m(config().enable_key_lookups, "Key lookups are disabled");
-        shared_lock_t lookup_lock(slot_lookup_mutex_);
-        auto matching_slots = slot_lookup_.equal_range(key_and_slot_t::any_slot(key));
-        if (matching_slots.first == matching_slots.second)
-            return 0;
-        return typed_->level_of((*matching_slots.first).slot);
-    }
 
     dynamic_allocator_t const& allocator() const { return typed_->dynamic_allocator(); }
     vector_key_t const& free_key() const { return free_key_; }
@@ -918,18 +866,6 @@ class index_dense_gt {
     std::size_t get(vector_key_t key, u8_t* vector, std::size_t vectors_count = 1) const { return get_(key, vector, vectors_count, casts_.to.u8); }
     std::size_t get(vector_key_t key, b1x8_t* vector, std::size_t vectors_count = 1) const { return get_(key, vector, vectors_count, casts_.to.b1x8); }
 
-    cluster_result_t cluster(f64_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.f64); }
-    cluster_result_t cluster(f32_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.f32); }
-    cluster_result_t cluster(bf16_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.bf16); }
-    cluster_result_t cluster(f16_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.f16); }
-    cluster_result_t cluster(e5m2_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.e5m2); }
-    cluster_result_t cluster(e4m3_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.e4m3); }
-    cluster_result_t cluster(e3m2_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.e3m2); }
-    cluster_result_t cluster(e2m3_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.e2m3); }
-    cluster_result_t cluster(i8_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.i8); }
-    cluster_result_t cluster(u8_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.u8); }
-    cluster_result_t cluster(b1x8_t const* vector, std::size_t level, std::size_t thread = any_thread()) const { return cluster_(vector, level, thread, casts_.from.b1x8); }
-
     aggregated_distances_t distance_between(vector_key_t key, f64_t const* vector, std::size_t thread = any_thread()) const { return distance_between_(key, vector, thread, casts_.to.f64); }
     aggregated_distances_t distance_between(vector_key_t key, f32_t const* vector, std::size_t thread = any_thread()) const { return distance_between_(key, vector, thread, casts_.to.f32); }
     aggregated_distances_t distance_between(vector_key_t key, bf16_t const* vector, std::size_t thread = any_thread()) const { return distance_between_(key, vector, thread, casts_.to.bf16); }
@@ -1003,43 +939,6 @@ class index_dense_gt {
         }
 
         result.mean /= result.count;
-        return result;
-    }
-
-    /**
-     *  @brief  Identifies a node in a given `level`, that is the closest to the `key`.
-     */
-    cluster_result_t cluster(vector_key_t key, std::size_t level, std::size_t thread = any_thread()) const {
-
-        // Check if such `key` is even present.
-        shared_lock_t slots_lock(slot_lookup_mutex_);
-        auto key_range = slot_lookup_.equal_range(key_and_slot_t::any_slot(key));
-        cluster_result_t result;
-        if (key_range.first == key_range.second)
-            return result.failed("Key missing!");
-
-        index_cluster_config_t cluster_config;
-        thread_lock_t lock = thread_lock_(thread);
-        if (!lock)
-            return cluster_result_t{}.failed("Reserve capacity ahead of searches!");
-        cluster_config.thread = lock.thread_id;
-        cluster_config.expansion = config_.expansion_search;
-        metric_proxy_t metric{*this};
-        vector_key_t free_key_copy = free_key_;
-        auto allow = [free_key_copy](member_cref_t const& member) noexcept { return member.key != free_key_copy; };
-
-        // Find the closest cluster for any vector under that key.
-        while (key_range.first != key_range.second) {
-            key_and_slot_t key_and_slot = *key_range.first;
-            byte_t const* vector_data = vectors_lookup_[key_and_slot.slot];
-            cluster_result_t new_result = typed_->cluster(vector_data, level, metric, cluster_config, allow);
-            if (!new_result)
-                return new_result;
-            if (new_result.cluster.distance < result.cluster.distance)
-                result = std::move(new_result);
-
-            ++key_range.first;
-        }
         return result;
     }
 
@@ -1980,201 +1879,6 @@ class index_dense_gt {
             std::forward<progress_at>(progress));
     }
 
-    struct clustering_result_t {
-        error_t error{};
-        std::size_t clusters{};
-        std::size_t visited_members{};
-        std::size_t computed_distances{};
-
-        explicit operator bool() const noexcept { return !error; }
-        clustering_result_t failed(error_t message) noexcept {
-            error = std::move(message);
-            return std::move(*this);
-        }
-    };
-
-    /**
-     *  @brief  Implements clustering, classifying the given objects (vectors of member keys)
-     *          into a given number of clusters.
-     *
-     *  @param[in] queries_begin Iterator pointing to the first query.
-     *  @param[in] queries_end Iterator pointing to the last query.
-     *  @param[in] executor Thread-pool to execute the job in parallel.
-     *  @param[in] progress Callback to report the execution progress.
-     *  @param[in] config Configuration parameters for clustering.
-     *
-     *  @param[out] cluster_keys Pointer to the array where the cluster keys will be exported.
-     *  @param[out] cluster_distances Pointer to the array where the distances to those centroids will be exported.
-     */
-    template <                                   //
-        typename queries_iterator_at,            //
-        typename executor_at = dummy_executor_t, //
-        typename progress_at = dummy_progress_t  //
-        >
-    clustering_result_t cluster(                //
-        queries_iterator_at queries_begin,      //
-        queries_iterator_at queries_end,        //
-        index_dense_clustering_config_t config, //
-        vector_key_t* cluster_keys,             //
-        distance_t* cluster_distances,          //
-        executor_at&& executor = executor_at{}, //
-        progress_at&& progress = progress_at{}) {
-
-        std::size_t const queries_count = queries_end - queries_begin;
-
-        // Find the first level (top -> down) that has enough nodes to exceed `config.min_clusters`.
-        std::size_t level = max_level();
-        if (config.min_clusters) {
-            for (; level > 1; --level) {
-                if (stats(level).nodes > config.min_clusters)
-                    break;
-            }
-        } else
-            level = 1, config.max_clusters = stats(1).nodes, config.min_clusters = 2;
-
-        clustering_result_t result;
-        if (max_level() < 2)
-            return result.failed("Index too small to cluster!");
-
-        // A structure used to track the popularity of a specific cluster
-        struct cluster_t {
-            vector_key_t centroid;
-            vector_key_t merged_into;
-            std::size_t popularity;
-            byte_t* vector;
-        };
-
-        auto centroid_id = [](cluster_t const& a, cluster_t const& b) { return a.centroid < b.centroid; };
-        auto higher_popularity = [](cluster_t const& a, cluster_t const& b) { return a.popularity > b.popularity; };
-
-        std::atomic<std::size_t> visited_members(0);
-        std::atomic<std::size_t> computed_distances(0);
-        std::atomic<char const*> atomic_error{nullptr};
-
-        using dynamic_allocator_traits_t = std::allocator_traits<dynamic_allocator_t>;
-        using clusters_allocator_t = typename dynamic_allocator_traits_t::template rebind_alloc<cluster_t>;
-        buffer_gt<cluster_t, clusters_allocator_t> clusters(queries_count);
-        if (!clusters)
-            return result.failed("Out of memory!");
-
-    map_to_clusters:
-        // Concurrently perform search until a certain depth
-        executor.dynamic(queries_count, [&](std::size_t thread_idx, std::size_t query_idx) {
-            auto result = cluster(queries_begin[query_idx], level, thread_idx);
-            if (!result) {
-                atomic_error = result.error.release();
-                return false;
-            }
-
-            cluster_keys[query_idx] = result.cluster.member.key;
-            cluster_distances[query_idx] = result.cluster.distance;
-
-            // Export in case we need to refine afterwards
-            clusters[query_idx].centroid = result.cluster.member.key;
-            clusters[query_idx].vector = vectors_lookup_[result.cluster.member.slot];
-            clusters[query_idx].merged_into = free_key();
-            clusters[query_idx].popularity = 1;
-
-            visited_members += result.visited_members;
-            computed_distances += result.computed_distances;
-            return true;
-        });
-
-        if (atomic_error)
-            return result.failed(atomic_error.load());
-
-        // Now once we have identified the closest clusters,
-        // we can try reducing their quantity, refining
-        std::sort(clusters.begin(), clusters.end(), centroid_id);
-
-        // Transform into run-length encoding, computing the number of unique clusters
-        std::size_t unique_clusters = 0;
-        {
-            std::size_t last_idx = 0;
-            for (std::size_t current_idx = 1; current_idx != clusters.size(); ++current_idx) {
-                if (clusters[last_idx].centroid == clusters[current_idx].centroid) {
-                    clusters[last_idx].popularity++;
-                } else {
-                    last_idx++;
-                    clusters[last_idx] = clusters[current_idx];
-                }
-            }
-            unique_clusters = last_idx + 1;
-        }
-
-        // In some cases the queries may be co-located, all mapping into the same cluster on that
-        // level. In that case we refine the granularity and dive deeper into clusters:
-        if (unique_clusters < config.min_clusters && level > 1) {
-            level--;
-            goto map_to_clusters;
-        }
-
-        std::sort(clusters.data(), clusters.data() + unique_clusters, higher_popularity);
-
-        // If clusters are too numerous, merge the ones that are too close to each other.
-        std::size_t merge_cycles = 0;
-    merge_nearby_clusters:
-        if (unique_clusters > config.max_clusters) {
-
-            cluster_t& merge_source = clusters[unique_clusters - 1];
-            std::size_t merge_target_idx = 0;
-            distance_t merge_distance = (std::numeric_limits<distance_t>::max)();
-
-            for (std::size_t candidate_idx = 0; candidate_idx + 1 < unique_clusters; ++candidate_idx) {
-                distance_t distance = metric_(merge_source.vector, clusters[candidate_idx].vector);
-                if (distance < merge_distance) {
-                    merge_distance = distance;
-                    merge_target_idx = candidate_idx;
-                }
-            }
-
-            merge_source.merged_into = clusters[merge_target_idx].centroid;
-            clusters[merge_target_idx].popularity += exchange(merge_source.popularity, 0);
-
-            // The target object may have to be swapped a few times to get to optimal position.
-            while (merge_target_idx &&
-                   clusters[merge_target_idx - 1].popularity < clusters[merge_target_idx].popularity)
-                std::swap(clusters[merge_target_idx - 1], clusters[merge_target_idx]), --merge_target_idx;
-
-            unique_clusters--;
-            merge_cycles++;
-            goto merge_nearby_clusters;
-        }
-
-        // Replace evicted clusters
-        if (merge_cycles) {
-            // Sort dropped clusters by name to accelerate future lookups
-            auto clusters_end = clusters.data() + config.max_clusters + merge_cycles;
-            std::sort(clusters.data(), clusters_end, centroid_id);
-
-            executor.dynamic(queries_count, [&](std::size_t thread_idx, std::size_t query_idx) {
-                vector_key_t& cluster_key = cluster_keys[query_idx];
-                distance_t& cluster_distance = cluster_distances[query_idx];
-
-                // Recursively trace replacements of that cluster
-                while (true) {
-                    // To avoid implementing heterogeneous comparisons, lets wrap the `cluster_key`
-                    cluster_t updated_cluster;
-                    updated_cluster.centroid = cluster_key;
-                    updated_cluster = *std::lower_bound(clusters.data(), clusters_end, updated_cluster, centroid_id);
-                    if (updated_cluster.merged_into == free_key())
-                        break;
-                    cluster_key = updated_cluster.merged_into;
-                }
-
-                cluster_distance = distance_between(cluster_key, queries_begin[query_idx], thread_idx).mean;
-                return true;
-            });
-        }
-
-        result.computed_distances = computed_distances;
-        result.visited_members = visited_members;
-        result.clusters = unique_clusters;
-
-        (void)progress;
-        return result;
-    }
-
   private:
     thread_lock_t thread_lock_(std::size_t thread_id) const usearch_noexcept_m {
         if (thread_id != any_thread())
@@ -2292,32 +1996,6 @@ class index_dense_gt {
             auto typed_result = typed_->search(vector_data, wanted, metric_proxy_t{*this}, search_config, allow);
             return search_result_t{std::move(typed_result), std::move(lock)};
         }
-    }
-
-    template <typename scalar_at>
-    cluster_result_t cluster_(                      //
-        scalar_at const* vector, std::size_t level, //
-        std::size_t thread, cast_punned_t const& cast) const {
-
-        // Cast the vector, if needed for compatibility with `metric_`
-        thread_lock_t lock = thread_lock_(thread);
-        if (!lock)
-            return cluster_result_t{}.failed("Reserve capacity ahead of searches!");
-        byte_t const* vector_data = reinterpret_cast<byte_t const*>(vector);
-        {
-            byte_t* casted_data = cast_buffer_.data() + metric_.bytes_per_vector() * lock.thread_id;
-            bool casted = cast(vector_data, dimensions(), casted_data);
-            if (casted)
-                vector_data = casted_data;
-        }
-
-        index_cluster_config_t cluster_config;
-        cluster_config.thread = lock.thread_id;
-        cluster_config.expansion = config_.expansion_search;
-
-        vector_key_t free_key_copy = free_key_;
-        auto allow = [free_key_copy](member_cref_t const& member) noexcept { return member.key != free_key_copy; };
-        return typed_->cluster(vector_data, level, metric_proxy_t{*this}, cluster_config, allow);
     }
 
     template <typename scalar_at>

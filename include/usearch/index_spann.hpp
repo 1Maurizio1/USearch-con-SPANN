@@ -449,13 +449,32 @@ class index_spann_gt {
         std::vector<std::pair<distance_t, std::size_t>> candidatos;
         candidatos.reserve(total);
 
-        for (std::size_t slot = 0; slot != total; ++slot) {
-            vector_key_t const* direccionClave = &claves_[slot];
-            member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+        if (listasMapa_ != nullptr) {
+            float const* vectorConsulta = reinterpret_cast<float const*>(consulta);
+            for (std::size_t g = 0; g != grupos_.size(); ++g)
+                for (std::size_t i = 0; i != grupos_[g].size(); ++i) {
+                    unsigned char const* entrada = listasMapa_ + (listasInicio_[g] + i) * tamanoEntrada_;
+                    std::uint32_t slot32;
+                    std::memcpy(&slot32, entrada, sizeof(slot32));
+                    std::size_t slot = slot32;
 
-            if (!predicado(miembro))
-                continue;
-            candidatos.push_back({metrica(consulta, miembro), slot});
+                    vector_key_t const* direccionClave = &claves_[slot];
+                    member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+                    if (!predicado(miembro))
+                        continue;
+
+                    float const* vectorLista = reinterpret_cast<float const*>(entrada + sizeof(std::uint32_t));
+                    candidatos.push_back({distanciaAvx(vectorConsulta, vectorLista, dimensiones_), slot});
+                }
+        } else {
+            for (std::size_t slot = 0; slot != total; ++slot) {
+                vector_key_t const* direccionClave = &claves_[slot];
+                member_cref_t miembro{reinterpret_cast<byte_t*>(const_cast<vector_key_t*>(direccionClave)), slot};
+
+                if (!predicado(miembro))
+                    continue;
+                candidatos.push_back({metrica(consulta, miembro), slot});
+            }
         }
 
         std::size_t cuantosDevolver = (std::min)(cuantos, candidatos.size());

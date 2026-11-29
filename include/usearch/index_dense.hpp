@@ -1110,6 +1110,10 @@ class index_dense_gt {
         typed_->cambiarEpsilonPoda(epsilon); 
     }
 
+    void cambiarRutaListas(std::string ruta) { 
+        typed_->cambiarRutaListas(std::move(ruta)); 
+    }
+
     void liberarVectoresSpann() {
         std::fill(vectors_lookup_.begin(), vectors_lookup_.end(), nullptr);
         vectors_tape_allocator_.reset();

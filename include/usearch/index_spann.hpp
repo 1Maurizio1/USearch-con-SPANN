@@ -2,6 +2,7 @@
 
 #include <usearch/index.hpp>
 #include <vector>
+#include <string>
 #include <atomic>
 #include <algorithm>
 #include <utility>
@@ -208,6 +209,11 @@ class index_spann_gt {
     };
     
     explicit index_spann_gt(index_config_t configuracion = {}) noexcept : configuracion_(configuracion) {}
+    
+    ~index_spann_gt() noexcept { cerrarListas(); }
+
+    index_spann_gt(index_spann_gt const&) = delete;
+    index_spann_gt& operator=(index_spann_gt const&) = delete;
 
     std::size_t size() const noexcept { return cantidad_.load(); }
     std::size_t capacity() const noexcept { return capacidad_; }
@@ -255,8 +261,11 @@ class index_spann_gt {
   
     void cambiarEpsilonPoda(double epsilon) noexcept { epsilonPoda_ = epsilon; }
 
+    void cambiarRutaListas(std::string ruta) { rutaListas_ = std::move(ruta); }
+
     template <typename metric_at>
     void construir(metric_at&& metrica, std::size_t dimensiones) {
+        cerrarListas();
         dimensiones_ = dimensiones;
 
         std::vector<std::size_t> todos(cantidad_.load());
@@ -272,9 +281,9 @@ class index_spann_gt {
         construirGrafo();
         construirReplicas(metrica);
         construirListas(metrica);
-        guardarListas("listas.spann");
+        guardarListas(rutaListas_.c_str());
 
-        if (abrirListas("listas.spann")) {
+        if (abrirListas(rutaListas_.c_str())) {
             std::vector<std::size_t>().swap(listasSlots_);
             std::vector<float>().swap(listasDatos_);
         }
@@ -860,6 +869,18 @@ class index_spann_gt {
         std::fclose(archivo);
     }
     
+    void cerrarListas() noexcept {
+        if (listasMapa_ != nullptr)
+            UnmapViewOfFile(listasMapa_);
+        if (mapaListas_ != nullptr)
+            CloseHandle(mapaListas_);
+        if (archivoListas_ != nullptr)
+            CloseHandle(archivoListas_);
+        listasMapa_ = nullptr;
+        mapaListas_ = nullptr;
+        archivoListas_ = nullptr;
+    }
+    
     bool abrirListas(char const* ruta) {
         tamanoEntrada_ = sizeof(std::uint32_t) + dimensiones_ * sizeof(float);
         HANDLE archivo = CreateFileA(ruta, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -900,6 +921,7 @@ class index_spann_gt {
     std::vector<float> centroides_;
     std::vector<std::vector<std::size_t>> grupos_;
     double epsilonPoda_{1e30};
+    std::string rutaListas_{"listas.spann"};
 };
 
 } // namespace usearch

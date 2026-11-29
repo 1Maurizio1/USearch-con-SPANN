@@ -78,6 +78,7 @@ int main(int argc, char** argv) {
     std::printf("%zu vectores, %zu dimensiones, %zu consultas elegidas, k = %zu\n", n, dims, cuantas, k);
 
     double memoriaAntes = memoriaMB();
+
     unsigned hilos = (std::max)(1u, std::thread::hardware_concurrency());
     metric_punned_t metrica(dims, metric_kind_t::l2sq_k, scalar_kind_t::f32_k);
     index_dense_t indice = index_dense_t::make(metrica);

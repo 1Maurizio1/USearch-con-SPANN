@@ -101,3 +101,5 @@ csharp/packages
 *.out
 *.app
 
+benchmark_spann/build
+*.spann

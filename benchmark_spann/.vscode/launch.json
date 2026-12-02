@@ -1,0 +1,14 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Ejecutar SPANN",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}\\benchmark_spann.exe",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "preLaunchTask": "compilar spann"
+        }
+    ]
+}

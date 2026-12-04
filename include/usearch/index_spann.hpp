@@ -220,7 +220,6 @@ class index_spann_gt {
 
     template <typename value_at, typename metric_at, typename predicate_at = dummy_predicate_t, typename prefetch_at = dummy_prefetch_t>
     search_result_t search(value_at&& consulta, std::size_t cuantos, metric_at&& metrica, index_search_config_t configuracion = {}, predicate_at&& predicado = predicate_at{}, prefetch_at&& prefetch = prefetch_at{}) const noexcept {
-
         if (grupos_.empty() || configuracion.exact)
             return busquedaExacta(consulta, cuantos, metrica, predicado);
             
@@ -228,7 +227,6 @@ class index_spann_gt {
     }
   
     void cambiarEpsilonPoda(double epsilon) noexcept { epsilonPoda_ = epsilon; }
-
     void cambiarRutaListas(std::string ruta) { rutaListas_ = std::move(ruta); }
 
     template <typename metric_at>
@@ -269,20 +267,14 @@ class index_spann_gt {
         return distanciaAvx(a, b, dimensiones);
     }
 
-    // Agrupa los vectores indicados en k grupos con el algoritmo de Lloyd.
-    // Con factorBalance > 0 se aplica el termino de balanceo: a partir de la segunda vuelta, cada vector paga un
-    // costo extra por unirse a un grupo que ya tiene muchos vectores.
-    // Deja los promedios en centros (k * dimensiones_ valores) y el grupo de cada vector en etiquetas.
     template <typename metric_at>
-    void kMeans(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t iteraciones,
-                std::vector<float>& centros, std::vector<std::size_t>& etiquetas, double factorBalance = 0.0) const {
+    void kMeans(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t iteraciones, std::vector<float>& centros, std::vector<std::size_t>& etiquetas, double factorBalance = 0.0) const {
         std::size_t total = slots.size();
         if (k > total)
             k = total;
         centros.assign(k * dimensiones_, 0.0f);
         etiquetas.assign(total, 0);
 
-        // Centros iniciales: k vectores repartidos de forma pareja entre los indicados.
         for (std::size_t g = 0; g != k; ++g) {
             float const* vector = vectorEn(metrica, slots[g * total / k]);
             for (std::size_t d = 0; d != dimensiones_; ++d)
@@ -292,8 +284,9 @@ class index_spann_gt {
         std::vector<float> sumas(k * dimensiones_);
         std::vector<std::size_t> cuentas(k);
         double distanciaPromedio = 0;
+
         for (std::size_t vuelta = 0; vuelta != iteraciones; ++vuelta) {
-            // Asignar cada vector al centro mas cercano, sumando la penalizacion por el tamano actual del grupo.
+
             double penalizacion = 0;
             if (vuelta > 0 && factorBalance > 0)
                 penalizacion = factorBalance * distanciaPromedio / ((double)total / k);
@@ -317,7 +310,6 @@ class index_spann_gt {
             }
             distanciaPromedio = sumaDistancias / total;
 
-            // Recalcular cada centro como el promedio de sus vectores.
             std::fill(sumas.begin(), sumas.end(), 0.0f);
             std::fill(cuentas.begin(), cuentas.end(), 0);
             for (std::size_t i = 0; i != total; ++i) {
@@ -329,25 +321,20 @@ class index_spann_gt {
             }
             for (std::size_t g = 0; g != k; ++g) {
                 if (cuentas[g] == 0)
-                    continue; // grupo vacio: se conserva el centro anterior
+                    continue;
                 for (std::size_t d = 0; d != dimensiones_; ++d)
                     centros[g * dimensiones_ + d] = sumas[g * dimensiones_ + d] / cuentas[g];
             }
         }
     }
 
-    // Divide los vectores indicados en grupos pequenos: aplica k-means y repite dentro de cada grupo
-    // hasta que cada uno tiene como maximo "limite" vectores.
     template <typename metric_at>
-    void agruparJerarquico(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k,
-                           std::size_t limite, std::size_t iteraciones,
-                           std::vector<std::vector<std::size_t>>& grupos, double factorBalance = 0.0) const {
+    void agruparJerarquico(metric_at&& metrica, std::vector<std::size_t> const& slots, std::size_t k, std::size_t limite, std::size_t iteraciones, std::vector<std::vector<std::size_t>>& grupos, double factorBalance = 0.0) const {
         if (slots.size() <= limite) {
             grupos.push_back(slots);
             return;
         }
 
-        // Numero de grupos de este nivel: los necesarios para que cada uno quede cerca del limite, hasta k como maximo.
         std::size_t gruposNivel = (slots.size() + limite - 1) / limite;
         if (gruposNivel > k)
             gruposNivel = k;
@@ -365,7 +352,6 @@ class index_spann_gt {
         for (std::size_t p = 0; p != gruposNivel; ++p) {
             if (partes[p].empty())
                 continue;
-            // Si todo cayo en un solo grupo no se puede seguir dividiendo (por ejemplo, vectores repetidos).
             if (partes[p].size() == slots.size()) {
                 grupos.push_back(partes[p]);
                 continue;
@@ -374,8 +360,6 @@ class index_spann_gt {
         }
     }
 
-    // Para cada grupo, calcula el promedio de sus vectores y elige como centroide el vector real del grupo
-    // que queda mas cerca de ese promedio. Guarda una copia de cada centroide en centroides_.
     template <typename metric_at>
     void elegirCentroides(metric_at&& metrica) {
         centroides_.assign(grupos_.size() * dimensiones_, 0.0f);
@@ -581,6 +565,7 @@ class index_spann_gt {
                 continue;
             std::size_t mejor = 0;
             float mejorDistancia = distanciaCuadrada(vectorEn(vista, partes[p][0]), centros.data() + p * dimensiones_, dimensiones_);
+           
             for (std::size_t i = 1; i != partes[p].size(); ++i) {
                 float distancia = distanciaCuadrada(vectorEn(vista, partes[p][i]), centros.data() + p * dimensiones_, dimensiones_);
                 if (distancia < mejorDistancia) {
@@ -630,15 +615,18 @@ class index_spann_gt {
         std::size_t cantidad = grupos_.size();
         grafo_.assign(cantidad, {});
         std::vector<std::pair<float, std::size_t>> candidatos;
+
         for (std::size_t g = 0; g != cantidad; ++g) {
             float const* punto = centroides_.data() + g * dimensiones_;
             buscarEnBkt(punto, candidatosGrafo + 1, 1024, candidatos);
             std::vector<std::size_t>& vecinos = grafo_[g];
+
             for (std::size_t c = 0; c != candidatos.size() && vecinos.size() < gradoGrafo; ++c) {
                 std::size_t candidato = candidatos[c].second;
                 if (candidato == g)
                     continue;
                 bool conserva = true;
+
                 for (std::size_t s : vecinos) {
                     float entreEllos = distanciaCuadrada(centroides_.data() + candidato * dimensiones_,
                                                          centroides_.data() + s * dimensiones_, dimensiones_);
@@ -656,6 +644,7 @@ class index_spann_gt {
         for (std::size_t g = 0; g != cantidad; ++g)
             for (std::size_t c : grafo_[g])
                 inversos[c].push_back(g);
+
         for (std::size_t g = 0; g != cantidad; ++g)
             for (std::size_t r : inversos[g]) {
                 if (grafo_[g].size() >= gradoGrafo)
@@ -670,9 +659,7 @@ class index_spann_gt {
         buscarEnBkt(consulta, 16, 64, semillas);
 
         std::vector<char> visitados(grupos_.size(), 0);
-        std::priority_queue<std::pair<float, std::size_t>, std::vector<std::pair<float, std::size_t>>,
-                            std::greater<std::pair<float, std::size_t>>>
-            frontera;
+        std::priority_queue<std::pair<float, std::size_t>, std::vector<std::pair<float, std::size_t>>, std::greater<std::pair<float, std::size_t>>> frontera;
         std::priority_queue<std::pair<float, std::size_t>> mejores;
 
         for (std::size_t i = 0; i != semillas.size(); ++i) {
@@ -689,6 +676,7 @@ class index_spann_gt {
             frontera.pop();
             if (mejores.size() >= cuantos && actual.first > mejores.top().first)
                 break;
+            
             for (std::size_t vecino : grafo_[actual.second]) {
                 if (visitados[vecino])
                     continue;
@@ -910,5 +898,5 @@ class index_spann_gt {
     std::string rutaListas_{"listas.spann"};
 };
 
-} // namespace usearch
-} // namespace unum
+} 
+} 

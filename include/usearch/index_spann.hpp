@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <queue>
 #include <functional>
-#include <chrono>
 #include <cstring>
 #include <thread>
 #include <immintrin.h>
@@ -40,8 +39,6 @@ class index_spann_gt {
         std::size_t new_size{};
         std::size_t visited_members{};
         std::size_t computed_distances{};
-        std::size_t computed_distances_in_refines{};
-        std::size_t computed_distances_in_reverse_refines{};
         compressed_slot_t slot{};
 
         explicit operator bool() const noexcept { return !error; }
@@ -58,11 +55,8 @@ class index_spann_gt {
         distance_t distance;
 
         inline match_t() noexcept : member({nullptr, 0}), distance((std::numeric_limits<distance_t>::max)()) {}
-
         inline match_t(member_cref_t member, distance_t distance) noexcept : member(member), distance(distance) {}
-
         inline match_t(match_t&& other) noexcept : member({other.member.key.ptr(), other.member.slot}), distance(other.distance) {}
-
         inline match_t(match_t const& other) noexcept : member({other.member.key.ptr(), other.member.slot}), distance(other.distance) {}
 
         inline match_t& operator=(match_t const& other) noexcept {
@@ -78,29 +72,6 @@ class index_spann_gt {
             distance = other.distance;
             return *this;
         }
-    };
-
-    struct cluster_result_t {
-      
-        error_t error{};
-        std::size_t visited_members{};
-        std::size_t computed_distances{};
-        match_t cluster{};
-
-        explicit operator bool() const noexcept { return !error; }
-
-        cluster_result_t failed(error_t message) noexcept {
-            error = std::move(message);
-            return std::move(*this);
-        }
-    };
-
-    struct stats_t {
-
-        std::size_t nodes{};
-        std::size_t edges{};
-        std::size_t max_edges{};
-        std::size_t allocated_bytes{};
     };
 
     template <typename ref_at, typename index_at> class IteradorMiembro {
@@ -156,8 +127,6 @@ class index_spann_gt {
     }
     member_iterator_t begin() noexcept { return member_iterator_t(this, 0); }
     member_iterator_t end() noexcept { return member_iterator_t(this, static_cast<compressed_slot_t>(cantidad_.load())); }
-    
-    class neighbors_view_t {};
 
     class search_result_t {
         std::vector<vector_key_t> claves_;
@@ -191,7 +160,6 @@ class index_spann_gt {
         inline std::size_t size() const noexcept { return count; }
         inline bool empty() const noexcept { return !count; }
         inline match_t operator[](std::size_t i) const noexcept { return at(i); }
-        inline match_t front() const noexcept { return at(0); }
         inline match_t back() const noexcept { return at(count - 1); }
 
         inline bool contains(vector_key_t clave) const noexcept {
@@ -289,7 +257,7 @@ class index_spann_gt {
         }
     }
 
-    private:
+  private:
     template <typename metric_at>
     float const* vectorEn(metric_at&& metrica, std::size_t slot) const noexcept {
         vector_key_t const* direccionClave = &claves_[slot];
@@ -499,7 +467,6 @@ class index_spann_gt {
 
         std::size_t capacidad = cuantos * maxReplicas;
         std::priority_queue<std::pair<distance_t, std::size_t>> mejores;
-        byte_t const* bytesConsulta = reinterpret_cast<byte_t const*>(vectorConsulta);
         double limitePoda = centroidesCercanos.empty() ? 0.0 : (1.0 + epsilonPoda_) * centroidesCercanos[0].first;
 
         for (std::size_t l = 0; l != centroidesCercanos.size(); ++l) {

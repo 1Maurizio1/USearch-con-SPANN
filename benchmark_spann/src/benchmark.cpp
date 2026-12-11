@@ -13,6 +13,7 @@
 #include <vector>
 #include <windows.h>
 #include <psapi.h>
+#include <iostream>
 #pragma comment(lib, "psapi.lib")
 
 using namespace unum::usearch;
@@ -136,6 +137,31 @@ int main(int argc, char** argv) {
 
     if (sumidero == 0)
         std::printf("sin resultados\n");
+
+    std::size_t consulta = 0;
+    std::size_t listas = 0;
+    std::printf("\nIngrese consulta (0 a %zu) y listas, o una letra para salir\n", nq - 1);
+    while (std::cin >> consulta >> listas) {
+        if (consulta >= nq) {
+            std::printf("Consulta fuera de rango\n");
+            continue;
+        }
+        indice.change_expansion_search(listas);
+        auto inicio = std::chrono::steady_clock::now();
+        auto encontrados = indice.search(test.data() + consulta * dims, k);
+        auto fin = std::chrono::steady_clock::now();
+
+        std::size_t aciertos = 0;
+        for (std::size_t r = 0; r < encontrados.size(); ++r) {
+            std::size_t clave = static_cast<std::size_t>(encontrados[r].member.key);
+            std::printf("%2zu) id %zu  distancia %.1f\n", r + 1, clave, static_cast<double>(encontrados[r].distance));
+            for (std::size_t j = 0; j < k; ++j)
+                if (static_cast<int>(clave) == vecinos[consulta * colsGt + j])
+                    ++aciertos;
+        }
+        std::printf("recall %.4f en %.4f ms\n", static_cast<double>(aciertos) / k,
+                    std::chrono::duration<double, std::milli>(fin - inicio).count());
+    }
         
     return 0;
 }
